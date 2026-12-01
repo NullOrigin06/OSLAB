@@ -1,0 +1,324 @@
+======================================================================
+LAB ASSIGNMENT 1 : SHELL SCRIPTING (DISK USAGE AND FILE PERMISSIONS)
+======================================================================
+
+----------------------------------------------------------------------
+1. THEORY
+----------------------------------------------------------------------
+1.1 Shell and shell script
+  The shell is a command interpreter. It reads commands typed by the user (or
+  stored in a file), asks the kernel to run them, and shows the result. Bash
+  (Bourne Again SHell) is the most common shell on Linux. A shell script is a
+  text file of shell commands. The first line "#!/bin/bash" is called the
+  shebang: it tells the kernel which interpreter must run the file. The file
+  must have execute permission (chmod +x) to be run as ./script.sh.
+
+1.2 File system and disk space
+  A file system organises data on a storage device into files and directories.
+  Every mounted file system has a total size, an amount used, an amount
+  available, and a usage percentage. The command df (disk free) reads this
+  information from the kernel for each mounted file system. The option -h
+  prints it in human readable units (K, M, G). The related command du (disk
+  usage) adds up the space used by files and directories, not by the whole
+  file system.
+
+1.3 File permissions in Linux
+  Every file and directory has an owner (user), a group and a set of
+  permission bits for three classes: user (u), group (g) and others (o).
+  Each class can have r (read, value 4), w (write, value 2) and x (execute,
+  value 1). The permission string shown by "ls -l" has 10 characters, for
+  example -rwxr-xr--:
+      character 1     : file type ( - regular file, d directory, l link )
+      characters 2-4  : owner permissions   (rwx)
+      characters 5-7  : group permissions   (r-x)
+      characters 8-10 : others permissions  (r--)
+  The octal form adds the values per class: rwx = 7, r-x = 5, r-- = 4, so
+  the example above is 754. Common values: 755 = rwxr-xr-x, 644 = rw-r--r--,
+  700 = rwx------, 600 = rw-------.
+  For a directory, r means the names inside can be listed, w means entries can
+  be created or deleted, and x means the directory can be entered (searched).
+
+1.4 Commands related to this assignment
+  df -h          : disk space of mounted file systems, human readable
+  tail -n +2     : print a stream starting from line 2 (skips the header line)
+  mkdir / touch  : create a directory / an empty file
+  ls -l, ls -lah : long listing, with -a hidden files and -h readable sizes
+  pwd, cd        : print / change the working directory
+  cp, mv, rm, rmdir, cat : copy, move or rename, delete file, delete empty
+                   directory, show file contents
+  chmod          : change permissions (octal like 755 or symbolic like u+x)
+  chown, chgrp   : change the owner / the group (normally needs root)
+  find           : search for files by name or other criteria
+  read -p        : read a line from the keyboard after showing a prompt
+  case ... esac  : multi-way branch on a value
+  while true     : endless loop, left with break or exit
+
+
+
+
+
+
+----------------------------------------------------------------------
+2. HOW THE CODE WORKS
+----------------------------------------------------------------------
+Script 1 (diskspace.sh) step by step
+  1. "#!/bin/bash" selects bash as interpreter.
+  2. The echo lines with = characters print a banner and the title.
+  3. printf "%-25s %-10s %-10s %-10s %-10s\n" prints the column headings.
+     %-25s means "print a string left aligned in a field 25 characters wide".
+     Using printf (and not echo) makes all the columns line up.
+  4. df -h gives one header line plus one line for every file system. The
+     columns are: Filesystem, Size, Used, Avail, Use%, Mounted on.
+  5. The pipe | sends the output of df to tail -n +2, which removes the
+     header line (we print our own header).
+  6. The next pipe sends the lines to "while read filesystem total used
+     available usage mountpoint". read splits each line on whitespace and
+     stores the words into the six variables. The loop body runs once for
+     every file system.
+  7. Inside the loop printf prints the first five fields in the same
+     column widths as the heading. The sixth field (mount point) is read but
+     not printed.
+  8. The loop ends at "done" and the last echo prints the closing banner.
+  Result: Total = Size, Used, Available = Avail and Usage% for every file
+  system, which is what the problem asks for.
+
+Script 2 (filesystem.sh) step by step
+  1. "while true ... done" repeats the menu until the user chooses 18.
+  2. The echo lines print the menu with 18 options.
+  3. "read -p "Enter your choice: " choice" shows the prompt and stores the
+     typed number in the variable choice.
+  4. "case $choice in ... esac" compares the value with 1), 2), ... 18) and
+     runs the matching block. Every block asks for the names it needs with
+     read -p, runs the command, and prints a message.
+  5. After each action the script prints "Press Enter to continue..." and
+     waits with read, so the user can read the result before the menu is
+     drawn again.
+  6. Choice 18 prints "Exiting program..." and leaves the loop.
+
+  What each menu option does (the report shows only the start of the script,
+  up to the first read of case 1; the commands below are the standard
+  commands that give exactly the printed outputs, so they are listed to
+  explain the working):
+      1  Create a directory                   -> mkdir
+      2  Create a file                        -> touch
+      3  List files and directories           -> ls -lah (the output has the
+                                                 "total", the . and .. entries,
+                                                 hidden files and sizes like 7.1K)
+      4  Display current directory            -> pwd
+      5  Change directory                     -> cd, then pwd
+      6  Copy a file                          -> cp source destination
+      7  Move / rename                        -> mv old new
+      8  Delete a file                        -> rm
+      9  Delete an empty directory            -> rmdir (fails if not empty, which is
+                                                 why the message says "deleted if it
+                                                 was empty")
+      10 Display file contents                -> cat
+      11 Check permissions                    -> ls -ld (full line), then the
+                                                 owner, the group and the permission
+                                                 string (for example with stat -c)
+      12 Set permissions                      -> chmod <octal mode>, then ls -ld
+      13 Change owner                         -> chown <user> (needs root rights,
+                                                 so sudo is normally used)
+      14 Change group                         -> chgrp <group> (needs root rights)
+      15 Add execute permission to owner      -> chmod u+x
+      16 Remove write permission from others  -> chmod o-w
+      17 Find files                           -> find <directory> -name <pattern>
+      18 Exit                                 -> exit / break
+
+  NOTE: cd inside a script changes the directory only of the running script
+  (its own shell process), not of the terminal that started it.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+3. CODE
+----------------------------------------------------------------------
+>>> Problem 1 : diskspace.sh
+    Commands used:  nano diskspace.sh      chmod +x diskspace.sh      ./diskspace.sh
+----------------------------------------------------------------------
+#!/bin/bash
+
+# Script: disk_usage.sh
+# Purpose: Display disk space usage of the file system
+
+echo "=================================================="
+echo "        FILE SYSTEM DISK SPACE USAGE"
+echo "=================================================="
+
+printf "%-25s %-10s %-10s %-10s %-10s\n" \
+       "File System" "Total" "Used" "Available" "Usage%"
+
+echo "------------------------------------------------------------------------"
+
+df -h | tail -n +2 | while read filesystem total used available usage mountpoint
+do
+    printf "%-25s %-10s %-10s %-10s %-10s\n" \
+           "$filesystem" "$total" "$used" "$available" "$usage"
+done
+
+echo "=================================================="
+----------------------------------------------------------------------
+
+>>> Problem 2 : filesystem.sh  (only this part of the code is visible in the report)
+    Commands used:  nano filesystem.sh     chmod +x filesystem.sh     ./filesystem.sh
+----------------------------------------------------------------------
+#!/bin/bash
+
+# ==================================================================
+# File and Directory Commands + Permission Management
+# ==================================================================
+
+while true
+do
+    echo "=================================================="
+    echo "       FILE & DIRECTORY MANAGEMENT"
+    echo "=================================================="
+    echo "1. Create a directory"
+    echo "2. Create a file"
+    echo "3. List files and directories"
+    echo "4. Display current directory"
+    echo "5. Change directory"
+    echo "6. Copy a file"
+    echo "7. Move/Rename a file"
+    echo "8. Delete a file"
+    echo "9. Delete an empty directory"
+    echo "10. Display file contents"
+    echo "11. Check file/directory permissions"
+    echo "12. Set file/directory permissions"
+    echo "13. Change file/directory owner"
+    echo "14. Change file/directory group"
+    echo "15. Add execute permission to owner"
+    echo "16. Remove write permission from others"
+    echo "17. Find files"
+    echo "18. Exit"
+    echo "=================================================="
+
+    read -p "Enter your choice: " choice
+
+    case $choice in
+
+        1)
+            read -p "Enter directory name: " dirname
+        ... (the remaining cases 2 to 18 of the script are not shown in the report)
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+4. VIVA QUESTIONS AND ANSWERS
+----------------------------------------------------------------------
+Q1. What is a shell? What is a shell script?
+A1. The shell is the program that reads commands and runs them through the
+    kernel. A shell script is a file containing a list of shell commands that
+    run one after another, with variables, loops and conditions.
+
+Q2. What does #!/bin/bash mean?
+A2. It is the shebang. It tells the kernel to run the script with /bin/bash.
+
+Q3. How do you make a script executable and run it?
+A3. chmod +x script.sh and then ./script.sh. Without execute permission you
+    can still run it with bash script.sh.
+
+Q4. What does df -h show? What does -h mean?
+A4. df shows the total size, used space, available space, use percentage and
+    mount point of every mounted file system. -h prints sizes in human
+    readable units (K, M, G).
+
+Q5. Difference between df and du?
+A5. df reports the usage of a whole file system (from the file system
+    metadata). du walks through files and directories and adds up the space
+    used by them.
+
+Q6. What does tail -n +2 do in the first script?
+A6. It prints the input from line 2 onward, so the header line of df is
+    removed and our own header can be printed.
+
+Q7. What does printf "%-25s" mean?
+A7. A string field of width 25, left aligned (the minus sign means left).
+    It makes the columns line up.
+
+Q8. Why is printf used instead of echo?
+A8. printf supports format specifiers with widths, so the table is aligned.
+
+Q9. How does "while read a b c ..." work?
+A9. read takes one line from standard input, splits it into words on
+    whitespace and puts the words in the variables. The loop repeats until
+    there is no more input.
+
+Q10. Does a variable set inside "command | while read ..." exist after the
+     loop?
+A10. No. Each part of a pipe runs in a subshell, so variables changed inside
+     the loop are lost after it ends.
+
+Q11. Explain the permission string -rwxr-xr--.
+A11. - means a regular file; the owner has rwx, the group has r-x and others
+     have r--. In octal it is 754.
+
+Q12. What do the numbers 4, 2 and 1 stand for?
+A12. read = 4, write = 2, execute = 1. They are added for each class.
+
+Q13. What does chmod 755 file do?
+A13. Owner gets rwx (7), group and others get r-x (5): rwxr-xr-x.
+
+Q14. Difference between chmod 755 (octal) and chmod u+x (symbolic)?
+A14. Octal sets all nine bits at once. Symbolic changes only the named bits
+     (here it adds execute for the owner and leaves the others unchanged).
+
+Q15. What is the difference between chown and chgrp? Why do they need root?
+A15. chown changes the owner (and optionally the group), chgrp changes only
+     the group. Giving files away to other users is a privileged action, so
+     normal users cannot do it.
+
+Q16. What does the x permission mean for a directory?
+A16. It lets you enter the directory and access the items inside it (cd,
+     open a file by name). Without x you cannot use the contents even if r is
+     set.
+
+Q17. What are the default permissions of new files and directories?
+A17. Files start from 666 and directories from 777; the umask (commonly 022)
+     removes bits, so files get 644 and directories 755.
+
+Q18. What is umask?
+A18. A mask of permission bits that are removed from the default permissions
+     of newly created files and directories.
+
+Q19. What is the difference between rm, rmdir and rm -r?
+A19. rm deletes files, rmdir deletes only empty directories, rm -r deletes a
+     directory and everything in it.
+
+Q20. What does the find command do and how did we use it?
+A20. It searches a directory tree. find Downloads -name "*" lists everything
+     below Downloads; a pattern such as "*.txt" limits the result.
+
+Q21. What are the first two entries . and .. in a listing?
+A21. . is the current directory and .. is its parent directory.
+
+Q22. What are setuid, setgid and the sticky bit?
+A22. Special permission bits. setuid / setgid make a program run with the
+     rights of its owner / group; the sticky bit on a directory (like /tmp)
+     lets only the owner of a file delete it.
+
+Q23. How does case work in bash?
+A23. case value in pattern1) commands ;; pattern2) commands ;; esac. It runs
+     the block of the first pattern that matches the value.
+
+Q24. What does read -p do?
+A24. It prints a prompt and then reads the typed line into a variable.
+
+Q25. What is an inode?
+A25. A data structure of the file system that stores a file's metadata
+     (owner, permissions, size, timestamps, block pointers). The name of the
+     file is stored in the directory entry that points to the inode.

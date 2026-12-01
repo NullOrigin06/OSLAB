@@ -1,0 +1,551 @@
+======================================================================
+ASSIGNMENT 6 : VIRTUAL MEMORY WITH DEMAND PAGING AND PAGE REPLACEMENT
+                (FIFO, LRU, OPTIMAL)
+======================================================================
+
+----------------------------------------------------------------------
+1. THEORY
+----------------------------------------------------------------------
+1.1 Virtual memory
+  Virtual memory lets a process use more memory than is physically present,
+  and run even if only a part of it is in RAM. The logical address space is
+  divided into fixed-size pages and physical memory into frames of the same
+  size. The pages that are not in RAM stay on the disk (swap space).
+
+1.2 Paging and the page table
+  A logical address is split into a page number and an offset. The page table
+  maps each page number to a frame number. A valid/invalid bit in each entry
+  tells whether the page is currently in memory. The TLB is a small hardware
+  cache of page table entries.
+
+1.3 Demand paging
+  A page is brought into memory only when it is referenced ("lazy
+  loading"). At the start no page is in memory, so the first reference to
+  every page causes a page fault.
+
+1.4 Page fault handling (steps)
+  1. The CPU references a page whose valid bit is 0: a trap to the OS.
+  2. The OS checks that the reference is legal (otherwise the process is
+     terminated).
+  3. It finds a free frame; if there is none a victim page is chosen by the
+     page replacement algorithm (and written to disk if it was modified).
+  4. The required page is read from disk into the frame.
+  5. The page table is updated (frame number, valid bit = 1).
+  6. The instruction that caused the fault is restarted.
+
+1.5 Page replacement algorithms
+  FIFO     : replace the page that has been in memory the longest. Easy to
+             implement (a queue) but it may remove a heavily used page, and it
+             suffers from Belady's anomaly.
+  LRU      : replace the page not used for the longest time in the PAST. It
+             uses the idea of locality of reference and gives good results, but
+             it needs hardware support (counters or a stack) to track use.
+  Optimal  : replace the page that will not be used for the longest time in
+             the FUTURE. It has the lowest possible number of page faults and
+             no Belady's anomaly, but it cannot be built in a real system
+             because the future is unknown. It is used as a yard stick.
+
+1.6 Belady's anomaly
+  For some algorithms (FIFO) giving a process MORE frames can produce MORE
+  page faults. The classic reference string is 1 2 3 4 1 2 5 1 2 3 4 5: FIFO
+  has 9 faults with 3 frames and 10 faults with 4 frames (test cases 03 and
+  04). LRU and Optimal are "stack algorithms" and never show this anomaly.
+
+1.7 Formulas
+  Page hit      : the page is already in a frame.
+  Hit rate      = hits / references x 100
+  Fault rate    = faults / references x 100
+  Effective access time EAT = (1 - p) x memory access time
+                              + p x page fault service time
+  where p is the page fault probability.
+  Thrashing: when a process has too few frames it faults all the time and the
+  system spends most of its time swapping pages instead of doing useful
+  work. The working-set model is one way to prevent it.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+2. HOW THE CODE WORKS
+----------------------------------------------------------------------
+Constants: MAX_REFS = 40 references, MAX_PAGE = 99 (page numbers 0 to 99),
+MAX_FRAMES = 6.
+
+Data types
+  enum Policy { FIFO, LRU, OPTIMAL } selects the algorithm.
+  struct Frame : page (-1 = empty frame), loadedAt (time the page was brought
+                 in; used by FIFO), lastUsed (time of the latest reference;
+                 used by LRU).
+  struct Step  : what happened at one reference: fault (true/false), replaced
+                 (page that was thrown out, -1 if none), frames (contents of
+                 all frames after the reference).
+  struct Result: steps (one Step per reference), faults, and firstLoads (faults
+                 on a page that was never seen before).
+
+Functions
+  nextUse(refs, now, page)
+        Looks forward in the reference string for the next position where the
+        page is used; returns INT_MAX if it is never used again. Used only by
+        the Optimal algorithm.
+  pickVictim(policy, frames, refs, now)
+        Called when all frames are full. For every frame it computes a key and
+        chooses the frame with the SMALLEST key:
+          FIFO    : key = loadedAt  (the oldest loaded page has the smallest)
+          LRU     : key = lastUsed  (the least recently used has the smallest)
+          OPTIMAL : key = -nextUse  (the page used farthest in the future has
+                    the most negative key, so it is chosen)
+        If two keys are equal the page that was loaded earlier is chosen
+        (tie = loadedAt). It returns the index of the victim frame.
+  simulate(policy, refs, nframes)
+        The demand paging engine. frames[] are the physical frames,
+        frameOf[page] is the PAGE TABLE (frame number or -1 = not in memory),
+        seen[] remembers pages already loaded once. For every reference t:
+          - fault = (frameOf[page] == -1): a page not in memory is a page fault.
+          - Hit: only frames[...].lastUsed = t is updated.
+          - Fault: faults++ ; if the page was never seen, firstLoads++.
+            Look for an empty frame; if none, call pickVictim, remember the
+            replaced page and mark it not in memory in the page table.
+            Store the new page in the slot (page, loadedAt = t, lastUsed = t)
+            and set frameOf[page] = slot.
+          - Save the frame contents of this step in the result.
+  framesText(f)  : text like "[2 3 -]" ("-" is an empty frame).
+  pad(s, width)  : adds spaces on the right so that columns line up.
+  columnWidth(r) : width of the frames column = longest frames text + 2.
+  percent(v)     : formats a number as "41.67%" using snprintf.
+  printSummary   : prints references, hits, faults, hit rate and fault rate.
+                   NOTE: "replacements" in the faults line means faults minus
+                   first loads, that is, faults on pages that had been in
+                   memory before (see test case 05: 8 faults = 6 first loads +
+                   2 re-faults, although 5 pages were actually evicted).
+  runOne(...)    : step by step table for one algorithm (columns Step, Page,
+                   Result FAULT/HIT, Frames, Replaced) and the summary.
+  compareAll(...): runs all three algorithms and prints them side by side
+                   (F = fault, H = hit) followed by a table of hits, faults,
+                   hit rate and fault rate.
+  main()         : reads the number of references (1-40), the reference string
+                   (pages 0-99) and the number of frames (1-6), with checks; a
+                   wrong value prints a message and stops. Then a menu:
+                   1 = FIFO, 2 = LRU, 3 = Optimal, 4 = compare all, 0 = exit.
+
+Hand check of FIFO for test case 01 (reference 2 3 2 1 5 2 4 5 3 2 5 2, 3 frames)
+  step 1  page 2: fault, frames [2 - -]
+  step 2  page 3: fault, frames [2 3 -]
+  step 3  page 2: hit
+  step 4  page 1: fault, frames [2 3 1]   (all frames are full now)
+  step 5  page 5: fault, replace 2 (loaded first)  -> [5 3 1]
+  step 6  page 2: fault, replace 3                 -> [5 2 1]
+  step 7  page 4: fault, replace 1                 -> [5 2 4]
+  step 8  page 5: hit
+  step 9  page 3: fault, replace 5                 -> [3 2 4]
+  step 10 page 2: hit
+  step 11 page 5: fault, replace 2                 -> [3 5 4]
+  step 12 page 2: fault, replace 4                 -> [3 5 2]
+  Total: 9 faults and 3 hits, as in the program output.
+  LRU on the same string: 7 faults. Optimal: 6 faults.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+3. SOURCE CODE (vmem.cpp)
+----------------------------------------------------------------------
+Compile:  g++ -Wall -Wextra vmem.cpp -o vmem
+Run:      ./vmem
+----------------------------------------------------------------------
+// Virtual memory simulator (Assignment 6).
+// Demand paging: a page is brought into a frame only when it is referenced
+// and is not in memory yet (a page fault). If every frame is full, FIFO,
+// LRU or Optimal decides which page gets replaced.
+#include <algorithm>
+#include <cstdio>
+#include <iostream>
+#include <iomanip>
+#include <string>
+#include <vector>
+#include <climits>
+using namespace std;
+
+const int MAX_REFS = 40;
+const int MAX_PAGE = 99;
+const int MAX_FRAMES = 6;
+
+enum Policy { FIFO, LRU, OPTIMAL };
+
+struct Frame {
+    int page = -1;                      // -1 means the frame is empty
+    int loadedAt = 0;                   // time the page was brought in
+    int lastUsed = 0;                   // time of the latest reference to it
+};
+
+struct Step {                           // what happened on one reference
+    bool fault;
+    int replaced;                       // page thrown out, -1 if none
+    vector<int> frames;                 // frame contents after the reference
+};
+
+struct Result {
+    vector<Step> steps;
+    int faults = 0;
+    int firstLoads = 0;                 // faults on a page not seen before
+};
+
+// When is this page referenced again? INT_MAX if never.
+int nextUse(const vector<int> &refs, int now, int page)
+{
+    for (int k = now + 1; k < (int)refs.size(); k++)
+        if (refs[k] == page)
+            return k;
+    return INT_MAX;
+}
+
+// Every frame is full: choose the frame whose page will be replaced.
+int pickVictim(Policy policy, const vector<Frame> &frames,
+               const vector<int> &refs, int now)
+{
+    int victim = 0;
+    long bestKey = 0, bestTie = 0;
+
+    for (int i = 0; i < (int)frames.size(); i++) {
+        long key;
+        long tie = frames[i].loadedAt;      // on a tie the older page goes
+
+        if (policy == FIFO)
+            key = frames[i].loadedAt;       // oldest page goes
+        else if (policy == LRU)
+            key = frames[i].lastUsed;       // least recently used goes
+        else                                // used farthest in the future
+            key = -(long)nextUse(refs, now, frames[i].page);
+
+        if (i == 0 || key < bestKey || (key == bestKey && tie < bestTie)) {
+            victim = i;
+            bestKey = key;
+            bestTie = tie;
+        }
+    }
+    return victim;
+}
+
+Result simulate(Policy policy, const vector<int> &refs, int nframes)
+{
+    vector<Frame> frames(nframes);
+    vector<int> frameOf(MAX_PAGE + 1, -1);      // page table: frame or -1
+    vector<bool> seen(MAX_PAGE + 1, false);
+    Result res;
+
+    for (int t = 0; t < (int)refs.size(); t++) {
+        int page = refs[t];
+        Step s;
+        s.fault = (frameOf[page] == -1);    // not in memory = page fault
+        s.replaced = -1;
+
+        if (!s.fault) {
+            frames[frameOf[page]].lastUsed = t;
+        } else {
+            res.faults++;
+            if (!seen[page]) {
+                seen[page] = true;
+                res.firstLoads++;
+            }
+
+            int slot = -1;                          // look for an empty frame
+            for (int i = 0; i < nframes && slot == -1; i++)
+                if (frames[i].page == -1)
+                    slot = i;
+
+            if (slot == -1) {                       // none: replace a page
+                slot = pickVictim(policy, frames, refs, t);
+                s.replaced = frames[slot].page;
+                frameOf[s.replaced] = -1;
+            }
+            frames[slot].page = page;
+            frames[slot].loadedAt = t;
+            frames[slot].lastUsed = t;
+            frameOf[page] = slot;
+        }
+
+        for (const Frame &f : frames)
+            s.frames.push_back(f.page);
+        res.steps.push_back(s);
+    }
+    return res;
+}
+
+string framesText(const vector<int> &f)
+{
+    string s = "[";
+    for (size_t i = 0; i < f.size(); i++)
+        s += (i ? " " : "") + (f[i] < 0 ? string("-") : to_string(f[i]));
+    return s + "]";
+}
+
+string pad(const string &s, size_t width)
+{
+    return s + string(width > s.size() ? width - s.size() : 0, ' ');
+}
+
+// Width of the frames column: the longest row plus a little space.
+size_t columnWidth(const Result &r)
+{
+    size_t w = 0;
+    for (const Step &s : r.steps)
+        w = max(w, framesText(s.frames).size());
+    return w + 2;
+}
+
+string percent(double v)
+{
+    char buf[16];
+    snprintf(buf, sizeof buf, "%.2f%%", v);
+    return buf;
+}
+
+void printSummary(int n, const Result &r)
+{
+    int hits = n - r.faults;
+
+    cout << "Page references : " << n << "\n";
+    cout << "Page hits       : " << hits << "\n";
+    cout << "Page faults     : " << r.faults << " (" << r.firstLoads
+         << " first loads + " << r.faults - r.firstLoads
+         << " replacements)\n";
+    cout << "Hit rate        : " << percent(100.0 * hits / n) << "\n";
+    cout << "Fault rate      : " << percent(100.0 * r.faults / n) << "\n";
+}
+
+// Step by step view of one algorithm.
+void runOne(Policy policy, const string &name, const vector<int> &refs,
+            int nframes)
+{
+    Result r = simulate(policy, refs, nframes);
+    size_t w = columnWidth(r);
+
+    cout << "\n===== " << name << " =====\n";
+    cout << "Step  Page  Result  " << pad("Frames", w) << "Replaced\n";
+    for (int t = 0; t < (int)refs.size(); t++) {
+        const Step &s = r.steps[t];
+        cout << setw(4) << t + 1 << setw(6) << refs[t] << "  "
+             << pad(s.fault ? "FAULT" : "HIT", 8)
+             << pad(framesText(s.frames), w)
+             << (s.replaced >= 0 ? to_string(s.replaced) : "-") << "\n";
+    }
+    cout << "\n";
+    printSummary(refs.size(), r);
+}
+
+// All three algorithms next to each other.
+void compareAll(const vector<int> &refs, int nframes)
+{
+    const char *names[3] = {"FIFO", "LRU", "Optimal"};
+    Result res[3] = {simulate(FIFO, refs, nframes),
+                     simulate(LRU, refs, nframes),
+                     simulate(OPTIMAL, refs, nframes)};
+    size_t w = max(columnWidth(res[0]), max(columnWidth(res[1]),
+                                            columnWidth(res[2]))) + 2;
+    int n = refs.size();
+
+    cout << "\nF = page fault, H = hit, - = empty frame\n";
+    cout << "Step  Page  | ";
+    for (int a = 0; a < 3; a++)
+        cout << pad(names[a], w) << (a < 2 ? " | " : "\n");
+    cout << string(14 + 3 * (w + 3), '-') << "\n";
+
+    for (int t = 0; t < n; t++) {
+        cout << setw(4) << t + 1 << setw(6) << refs[t] << "  | ";
+        for (int a = 0; a < 3; a++) {
+            const Step &s = res[a].steps[t];
+            cout << pad((s.fault ? "F " : "H ") + framesText(s.frames), w)
+                 << (a < 2 ? " | " : "\n");
+        }
+    }
+
+    cout << "\nAlgorithm   Hits   Faults   Hit rate   Fault rate\n";
+    for (int a = 0; a < 3; a++) {
+        int hits = n - res[a].faults;
+        cout << pad(names[a], 12) << pad(to_string(hits), 7)
+             << pad(to_string(res[a].faults), 9)
+             << pad(percent(100.0 * hits / n), 11)
+             << percent(100.0 * res[a].faults / n) << "\n";
+    }
+}
+
+int main()
+{
+    int n, nframes;
+    vector<int> refs;
+
+    cout << "===== VIRTUAL MEMORY SIMULATOR =====\n";
+    cout << "Number of page references (1-" << MAX_REFS << "): ";
+    if (!(cin >> n) || n < 1 || n > MAX_REFS) {
+        cout << "Invalid number of references.\n";
+        return 1;
+    }
+
+    cout << "Page reference string (pages 0-" << MAX_PAGE << "): ";
+    refs.resize(n);
+    for (int i = 0; i < n; i++) {
+        if (!(cin >> refs[i]) || refs[i] < 0 || refs[i] > MAX_PAGE) {
+            cout << "Invalid page number.\n";
+            return 1;
+        }
+    }
+
+    cout << "Number of frames (1-" << MAX_FRAMES << "): ";
+    if (!(cin >> nframes) || nframes < 1 || nframes > MAX_FRAMES) {
+        cout << "Invalid number of frames.\n";
+        return 1;
+    }
+
+    int choice;
+    for (;;) {
+        cout << "\nChoice (1 = FIFO, 2 = LRU, 3 = Optimal, "
+             << "4 = compare all, 0 = exit): ";
+        if (!(cin >> choice) || choice == 0)
+            break;
+        if (choice == 1)
+            runOne(FIFO, "FIFO", refs, nframes);
+        else if (choice == 2)
+            runOne(LRU, "LRU", refs, nframes);
+        else if (choice == 3)
+            runOne(OPTIMAL, "Optimal", refs, nframes);
+        else if (choice == 4)
+            compareAll(refs, nframes);
+        else
+            cout << "Unknown choice.\n";
+    }
+
+    cout << "Simulator closed.\n";
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+4. VIVA QUESTIONS AND ANSWERS
+----------------------------------------------------------------------
+Q1. What is virtual memory and why is it useful?
+A1. A technique that lets a process run although only a part of it is in
+    RAM, so programs can be larger than physical memory and more programs can
+    run at the same time.
+
+Q2. What is paging? What are a page and a frame?
+A2. Dividing the logical address space into fixed-size pages and physical
+    memory into frames of the same size. A page is loaded into any free frame.
+
+Q3. What is a page table?
+A3. A table that maps page numbers to frame numbers for a process, with a
+    valid/invalid bit that says whether the page is in memory. In the program,
+    frameOf[] is the page table.
+
+Q4. What is demand paging?
+A4. Loading a page only when it is referenced. Pages that are never used are
+    never loaded.
+
+Q5. What is a page fault? How is it handled?
+A5. A reference to a page that is not in memory. The OS traps, checks the
+    reference, finds a free frame (or selects a victim), reads the page from
+    disk, updates the page table and restarts the instruction.
+
+Q6. Why do the first references to pages always cause page faults?
+A6. At the start nothing is in memory (empty frames); these faults are
+    called compulsory or cold-start faults (the "first loads" in the program).
+
+Q7. What is page replacement and when is it needed?
+A7. Choosing a page to remove from memory when a page fault occurs and there
+    is no free frame.
+
+Q8. Explain FIFO page replacement.
+A8. The page that entered memory first is replaced first. It uses a queue (in
+    the code, the smallest loadedAt time).
+
+Q9. Explain LRU page replacement.
+A9. The page that has not been used for the longest time is replaced, because
+    of locality of reference it is the least likely to be used soon (in the
+    code, the smallest lastUsed time).
+
+Q10. Explain Optimal page replacement. Why is it not used in practice?
+A10. It replaces the page that will be used farthest in the future. It needs
+     knowledge of the future references, which an OS does not have. It is used
+     to compare other algorithms.
+
+Q11. What is Belady's anomaly? Which test case shows it?
+A11. More frames giving more page faults. FIFO on 1 2 3 4 1 2 5 1 2 3 4 5 has 9
+     faults with 3 frames (test 04) but 10 with 4 frames (test 03).
+
+Q12. Which algorithms are free from Belady's anomaly?
+A12. Stack algorithms such as LRU and Optimal.
+
+Q13. In test 04, why was LRU worse than FIFO?
+A13. LRU is not always better. At step 10 (page 3) LRU evicted page 5, which had
+     not been used since step 7, but page 5 was needed again at step 12 and
+     caused a fault. FIFO evicted page 1 (loaded earlier) and still had page
+     5, so step 12 was a hit. No practical algorithm is best for every string.
+
+Q14. How are hit rate and fault rate calculated?
+A14. Hit rate = hits / references x 100; fault rate = faults / references x 100.
+     Example test 01 FIFO: 3 hits out of 12 = 25.00% and 9 faults = 75.00%.
+
+Q15. What is locality of reference?
+A15. Programs tend to use the same pages (temporal locality) and nearby pages
+     (spatial locality) repeatedly. LRU and the working-set model use this.
+
+Q16. What is thrashing and how can it be avoided?
+A16. A process that does not have enough frames faults constantly and the
+     system spends its time swapping. It is avoided with the working-set model,
+     page-fault frequency control, or by reducing the degree of
+     multiprogramming.
+
+Q17. What is the effective access time in demand paging?
+A17. EAT = (1 - p) x memory access time + p x page fault service time, where p
+     is the page fault rate.
+
+Q18. What is a dirty bit (modify bit)?
+A18. A bit that tells whether a page was changed in memory. Only a dirty
+     victim page has to be written back to disk, which saves time.
+
+Q19. What is the TLB?
+A19. A small fast hardware cache of page table entries, so that most address
+     translations do not need a memory access to the page table.
+
+Q20. What is the difference between internal and external fragmentation? Which
+     occurs in paging?
+A20. Internal: unused space inside an allocated block (the last page of a
+     process). External: free space split into small pieces. Paging has no
+     external fragmentation but has internal fragmentation.
+
+Q21. What is the role of the "seen" array in the program?
+A21. It remembers which pages have already been loaded once, so the program can
+     separate first loads from faults on pages that were evicted earlier.
+
+Q22. What does nextUse() return for a page that is never used again?
+A22. INT_MAX, so for Optimal the key -INT_MAX is the smallest and such a page is
+     chosen as the victim first.
+
+Q23. How does the program decide between two equal candidates?
+A23. The page loaded earlier (smaller loadedAt) is replaced.
+
+Q24. What are the time and space needs of the simulation?
+A24. For each reference the program scans the frames (and, for Optimal, the rest
+     of the reference string), so the cost is about O(R x F) for FIFO and LRU
+     and O(R x F x R) for Optimal, with R references and F frames.
+
+Q25. Why does the "replacements" figure in test case 05 not equal the number of
+     entries in the Replaced column?
+A25. The summary counts faults on pages seen before (re-faults): 8 - 6 = 2. The
+     Replaced column lists every page that was evicted (7, 1, 2, 3, 0 = 5
+     evictions). They are different counts.

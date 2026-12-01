@@ -1,0 +1,591 @@
+======================================================================
+ASSIGNMENT 3 : CPU SCHEDULING ALGORITHMS
+   FCFS, SJF (non-preemptive), SRTF (preemptive SJF), Round Robin
+======================================================================
+
+----------------------------------------------------------------------
+1. THEORY
+----------------------------------------------------------------------
+1.1 CPU scheduling
+  In a multiprogramming system many processes are ready to run but there is
+  only one CPU (per core). The short-term (CPU) scheduler selects which ready
+  process gets the CPU next. The dispatcher then gives the CPU to it (context
+  switch, switch to user mode, jump to the right instruction).
+
+1.2 Preemptive and non-preemptive scheduling
+  Non-preemptive: once a process has the CPU it keeps it until it finishes
+  (or blocks). Examples here: FCFS, SJF.
+  Preemptive: the running process can be taken off the CPU, for example when
+  a new process arrives (SRTF) or its time slice ends (Round Robin).
+
+1.3 Terms and formulas
+  Arrival time (AT)      : time at which the process enters the ready queue.
+  Burst time (BT)        : CPU time the process needs.
+  Completion time (CT)   : time at which the process finishes.
+  Turnaround time (TAT)  : TAT = CT - AT
+  Waiting time (WT)      : WT  = TAT - BT   (time spent in the ready queue)
+  Response time (RT)     : RT  = (time of first CPU allocation) - AT
+  Averages are the sums divided by the number of processes.
+  Gantt chart            : a timeline showing which process (or IDLE) uses the
+                           CPU in each interval.
+  Other criteria: CPU utilisation, throughput (processes per time unit).
+
+1.4 The algorithms
+  FCFS   : the process that arrives first is served first (a FIFO queue).
+           Simple, no starvation, but the "convoy effect" occurs: short
+           processes wait behind a long one, so the average waiting time can
+           be large.
+  SJF    : when the CPU is free, the ready process with the smallest burst
+           time runs next (non-preemptive). It gives the minimum average
+           waiting time among non-preemptive algorithms. Problems: the burst
+           time must be known in advance (it is usually predicted by
+           exponential averaging of earlier bursts) and long processes can
+           starve.
+  SRTF   : the preemptive version of SJF. The process with the least remaining
+           time always runs; when a new process arrives with a shorter
+           remaining time it preempts the running one. Best average waiting
+           time, but more context switches and starvation of long jobs.
+  RR     : designed for time sharing. Each process gets the CPU for at most one
+           time quantum, then goes to the back of the ready queue. No
+           starvation and good response time. If the quantum is very large RR
+           behaves like FCFS; if it is very small the context-switch overhead
+           becomes large. A good quantum is slightly larger than a typical CPU
+           burst.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+2. HOW THE CODE WORKS
+----------------------------------------------------------------------
+2.1 common.h (shared by all four programs)
+  struct Proc   : one process: id (string), at, bt (inputs), ct, tat, wt
+                  (results) and rt (response time, -1 means "has not run yet").
+  struct Slice  : one block of the Gantt chart: process name, start, end.
+
+  readProcesses(title)
+        Prints the title, reads n (must be 3 to 10) and then for every process
+        reads "id arrival burst". It rejects an arrival < 0, a burst < 1 or a
+        repeated id (a std::set<string> remembers the ids already used,
+        set::insert(...).second is false for a duplicate). On bad input it
+        prints a message and returns an EMPTY vector; every main() then does
+        "if (p.empty()) return 1;".
+
+  addSlice(chart, who, from, to)
+        Adds a block to the Gantt chart. If the previous block belongs to the
+        same process and ends exactly where the new one starts, it only
+        extends the old block. So a process that runs continuously (for
+        example two quanta in a row in RR with nobody else waiting) is shown as
+        one block, and IDLE time is shown as a block named IDLE.
+
+  report(list, chart)
+        Prints the Gantt chart, then for every process calculates
+        tat = ct - at and wt = tat - bt, prints the table (setw gives fixed
+        column widths) and finally the average waiting, turnaround and
+        response times with two decimals (fixed << setprecision(2)).
+        Because of this, every scheduler only has to fill in ct and rt.
+
+2.2 fcfs.cpp
+  - order[] holds the process indexes. iota fills it with 0,1,2,... and
+    stable_sort sorts it by arrival time. "stable" keeps the input order for
+    equal arrival times, which is the tie rule.
+  - now is the clock. For each process in order: if now < arrival the CPU is
+    idle, so an IDLE block is added and the clock jumps to the arrival.
+    rt = now - at (the process starts as soon as it gets the CPU), the block
+    [now, now + bt] is added, the clock moves by bt and ct = now.
+
+2.3 sjf.cpp
+  - finished[] marks completed processes, done counts them, now is the clock.
+  - In every round it looks at all unfinished processes that have already
+    arrived (at <= now) and picks the one with the smallest burst; on equal
+    burst the earlier arrival wins, and on a complete tie the earlier input
+    position wins because only a strictly better process replaces pick.
+  - If nobody has arrived (pick == -1) the CPU is idle until the smallest
+    arrival time of the unfinished processes: an IDLE block is added and
+    the clock jumps.
+  - The chosen process runs to completion (non-preemptive): rt = now - at,
+    the block is added, ct = now + bt, and it is marked finished.
+
+2.4 srtf.cpp
+  - left[] holds the remaining burst time of every process.
+  - Each round: among arrived processes with left > 0 it picks the smallest
+    left (tie: earlier arrival). While scanning it also records nextArrival,
+    the earliest arrival time that is still in the future.
+  - If nobody is ready, an IDLE block is added up to nextArrival.
+  - The first time a process is picked its response time is stored.
+  - The chosen process runs for run = min(left, nextArrival - now). That is
+    until it finishes or until the next process arrives, because at that
+    moment the decision must be made again (a new arrival may preempt).
+  - Time and left[] are updated; when left becomes 0, ct is set and done++.
+
+2.5 rr.cpp
+  - Reads the time quantum after the processes (must be 1 to 10).
+  - byArrival[] is the list of processes sorted by arrival (stable sort).
+    next is the index of the next process that has not yet entered the queue.
+    ready is a std::queue<int> of process indexes.
+  - The lambda admit() moves every process with at <= now from byArrival into
+    the ready queue.
+  - Loop: admit(); if the queue is empty the CPU is idle until the next
+    arrival; otherwise take the front process, set rt on its first run, run
+    it for run = min(quantum, left), advance the clock, reduce left.
+  - IMPORTANT ORDER: admit() is called again after the slice and BEFORE the
+    unfinished process is pushed to the back. So processes that arrived
+    during the slice are queued ahead of the process that was preempted.
+  - If left > 0 the process goes to the back of the queue; otherwise its
+    completion time is stored.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+3. CODE
+----------------------------------------------------------------------
+>>> common.h
+----------------------------------------------------------------------
+// Shared helpers for the four CPU scheduling programs (Assignment 3).
+// A scheduler only has to fill in ct and rt, report() works out the rest.
+#ifndef COMMON_H
+#define COMMON_H
+
+#include <iostream>
+#include <iomanip>
+#include <string>
+#include <vector>
+#include <set>
+#include <algorithm>
+#include <numeric>
+#include <climits>
+using namespace std;
+
+struct Proc {
+    string id;
+    int at = 0, bt = 0;             // arrival time, burst time
+    int ct = 0, tat = 0, wt = 0;    // completion, turnaround, waiting
+    int rt = -1;                    // response time (-1 = has not run yet)
+};
+
+struct Slice {                      // one block of the Gantt chart
+    string who;
+    int from, to;
+};
+
+// Reads the process list. An empty vector means the input was rejected.
+vector<Proc> readProcesses(const string &title)
+{
+    int n;
+
+    cout << "===== " << title << " SCHEDULING =====\n";
+    cout << "Number of processes (3-10): ";
+    if (!(cin >> n) || n < 3 || n > 10) {
+        cout << "Invalid number of processes.\n";
+        return {};
+    }
+
+    vector<Proc> list(n);
+    set<string> used;
+
+    for (int i = 0; i < n; i++) {
+        Proc &p = list[i];
+        cout << "Process " << i + 1 << " (id arrival burst): ";
+
+        if (!(cin >> p.id >> p.at >> p.bt) || p.at < 0 || p.bt < 1) {
+            cout << "Invalid input: arrival must be >= 0 "
+                 << "and burst >= 1.\n";
+            return {};
+        }
+        if (!used.insert(p.id).second) {
+            cout << "Invalid input: id " << p.id << " is repeated.\n";
+            return {};
+        }
+    }
+    return list;
+}
+
+// Adds a block to the chart. If the same process was running, extend it.
+void addSlice(vector<Slice> &chart, const string &who, int from, int to)
+{
+    if (!chart.empty() && chart.back().who == who &&
+        chart.back().to == from)
+        chart.back().to = to;
+    else
+        chart.push_back({who, from, to});
+}
+
+// Prints the Gantt chart, the process table and the averages.
+void report(vector<Proc> &list, const vector<Slice> &chart)
+{
+    cout << "\nGantt chart\n";
+    for (const Slice &s : chart)
+        cout << "  [" << setw(2) << s.from << " - " << setw(2) << s.to
+             << "]  " << s.who << "\n";
+
+    cout << "\nProcess table\n";
+    cout << left << setw(8) << "PID" << setw(6) << "AT" << setw(6) << "BT"
+         << setw(6) << "CT" << setw(6) << "TAT" << setw(6) << "WT"
+         << "RT\n";
+
+    double sumWt = 0, sumTat = 0, sumRt = 0;
+    for (Proc &p : list) {
+        p.tat = p.ct - p.at;
+        p.wt = p.tat - p.bt;
+        cout << left << setw(8) << p.id << setw(6) << p.at
+             << setw(6) << p.bt << setw(6) << p.ct << setw(6) << p.tat
+             << setw(6) << p.wt << p.rt << "\n";
+        sumWt += p.wt;
+        sumTat += p.tat;
+        sumRt += p.rt;
+    }
+
+    double n = list.size();
+    cout << fixed << setprecision(2) << "\nAverages\n"
+         << "  Waiting time    : " << sumWt / n << "\n"
+         << "  Turnaround time : " << sumTat / n << "\n"
+         << "  Response time   : " << sumRt / n << "\n";
+}
+
+#endif
+----------------------------------------------------------------------
+
+>>> fcfs.cpp           Compile:  g++ -Wall -Wextra fcfs.cpp -o fcfs
+----------------------------------------------------------------------
+// FCFS: the process that arrived first is served first, no preemption.
+#include "common.h"
+
+int main()
+{
+    vector<Proc> p = readProcesses("FCFS");
+    if (p.empty())
+        return 1;
+
+    // service order = arrival order (stable, so ties keep the input order)
+    vector<int> order(p.size());
+    iota(order.begin(), order.end(), 0);
+    stable_sort(order.begin(), order.end(),
+                [&](int a, int b) { return p[a].at < p[b].at; });
+
+    vector<Slice> chart;
+    int now = 0;
+
+    for (int i : order) {
+        if (now < p[i].at) {                       // CPU waits for this process
+            addSlice(chart, "IDLE", now, p[i].at);
+            now = p[i].at;
+        }
+        p[i].rt = now - p[i].at;
+        addSlice(chart, p[i].id, now, now + p[i].bt);
+        now += p[i].bt;
+        p[i].ct = now;
+    }
+
+    report(p, chart);
+    return 0;
+}
+----------------------------------------------------------------------
+
+>>> sjf.cpp            Compile:  g++ -Wall -Wextra sjf.cpp -o sjf
+----------------------------------------------------------------------
+// SJF (non-preemptive): when the CPU is free, run the ready process with the
+// smallest burst. Ties go to the earlier arrival, then to the input order.
+#include "common.h"
+
+int main()
+{
+    vector<Proc> p = readProcesses("SJF");
+    if (p.empty())
+        return 1;
+
+    int n = p.size(), done = 0, now = 0;
+    vector<bool> finished(n, false);
+    vector<Slice> chart;
+
+    while (done < n) {
+        int pick = -1;
+        for (int i = 0; i < n; i++) {
+            if (finished[i] || p[i].at > now)
+                continue;
+            if (pick == -1 || p[i].bt < p[pick].bt ||
+                (p[i].bt == p[pick].bt && p[i].at < p[pick].at))
+                pick = i;
+        }
+
+        if (pick == -1) {                      // nobody has arrived yet
+            int next = INT_MAX;
+            for (int i = 0; i < n; i++)
+                if (!finished[i])
+                    next = min(next, p[i].at);
+            addSlice(chart, "IDLE", now, next);
+            now = next;
+            continue;
+        }
+
+        p[pick].rt = now - p[pick].at;
+        addSlice(chart, p[pick].id, now, now + p[pick].bt);
+        now += p[pick].bt;
+        p[pick].ct = now;
+        finished[pick] = true;
+        done++;
+    }
+
+    report(p, chart);
+    return 0;
+}
+----------------------------------------------------------------------
+
+>>> srtf.cpp           Compile:  g++ -Wall -Wextra srtf.cpp -o srtf
+----------------------------------------------------------------------
+// SRTF (preemptive SJF): always run the ready process with the least time
+// left. The choice is made again every time a new process arrives.
+#include "common.h"
+
+int main()
+{
+    vector<Proc> p = readProcesses("SRTF");
+    if (p.empty())
+        return 1;
+
+    int n = p.size(), done = 0, now = 0;
+    vector<int> left(n);
+    for (int i = 0; i < n; i++)
+        left[i] = p[i].bt;
+    vector<Slice> chart;
+
+    while (done < n) {
+        int pick = -1;
+        int nextArrival = INT_MAX;
+
+        for (int i = 0; i < n; i++) {
+            if (p[i].at > now) {
+                nextArrival = min(nextArrival, p[i].at);
+                continue;
+            }
+            if (left[i] == 0)
+                continue;
+            if (pick == -1 || left[i] < left[pick] ||
+                (left[i] == left[pick] && p[i].at < p[pick].at))
+                pick = i;
+        }
+
+        if (pick == -1) {                      // idle until the next arrival
+            addSlice(chart, "IDLE", now, nextArrival);
+            now = nextArrival;
+            continue;
+        }
+
+        if (p[pick].rt == -1)
+            p[pick].rt = now - p[pick].at;
+
+        // run until it finishes or until someone new arrives
+        int run = min(left[pick], nextArrival - now);
+        addSlice(chart, p[pick].id, now, now + run);
+        now += run;
+        left[pick] -= run;
+
+        if (left[pick] == 0) {
+            p[pick].ct = now;
+            done++;
+        }
+    }
+
+    report(p, chart);
+    return 0;
+}
+----------------------------------------------------------------------
+
+>>> rr.cpp             Compile:  g++ -Wall -Wextra rr.cpp -o rr
+----------------------------------------------------------------------
+// Round Robin with a fixed time quantum. A process that arrives while another
+// one is running joins the queue before the running one goes to the back.
+#include <queue>
+#include "common.h"
+
+int main()
+{
+    vector<Proc> p = readProcesses("ROUND ROBIN");
+    if (p.empty())
+        return 1;
+
+    int quantum;
+    cout << "Time quantum (1-10): ";
+    if (!(cin >> quantum) || quantum < 1 || quantum > 10) {
+        cout << "Invalid time quantum.\n";
+        return 1;
+    }
+
+    int n = p.size(), done = 0, now = 0, next = 0;
+    vector<int> left(n), byArrival(n);
+    for (int i = 0; i < n; i++)
+        left[i] = p[i].bt;
+    iota(byArrival.begin(), byArrival.end(), 0);
+    stable_sort(byArrival.begin(), byArrival.end(),
+                [&](int a, int b) { return p[a].at < p[b].at; });
+
+    queue<int> ready;
+    vector<Slice> chart;
+
+    // put everyone who has arrived by 'now' into the ready queue
+    auto admit = [&]() {
+        while (next < n && p[byArrival[next]].at <= now)
+            ready.push(byArrival[next++]);
+    };
+
+    while (done < n) {
+        admit();
+
+        if (ready.empty()) {                       // nothing to run, jump ahead
+            int t = p[byArrival[next]].at;
+            addSlice(chart, "IDLE", now, t);
+            now = t;
+            continue;
+        }
+
+        int i = ready.front();
+        ready.pop();
+
+        if (p[i].rt == -1)
+            p[i].rt = now - p[i].at;
+
+        int run = min(quantum, left[i]);
+        addSlice(chart, p[i].id, now, now + run);
+        now += run;
+        left[i] -= run;
+
+        admit();                                   // arrivals during this slice
+        if (left[i] > 0) {
+            ready.push(i);
+        } else {
+            p[i].ct = now;
+            done++;
+        }
+    }
+
+    report(p, chart);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+4. VIVA QUESTIONS AND ANSWERS
+----------------------------------------------------------------------
+Q1. What is CPU scheduling and why is it needed?
+A1. Choosing which ready process gets the CPU. It is needed to keep the CPU
+    busy and to share it fairly among many processes.
+
+Q2. What is the difference between preemptive and non-preemptive scheduling?
+A2. In preemptive scheduling the OS can take the CPU away from a running
+    process (new arrival, time slice over); in non-preemptive scheduling the
+    process keeps it until it finishes or blocks.
+
+Q3. Define arrival, burst, completion, turnaround, waiting and response time.
+A3. AT: when the process arrives. BT: CPU time needed. CT: when it finishes.
+    TAT = CT - AT. WT = TAT - BT. RT = first CPU time - AT.
+
+Q4. Difference between waiting time and response time?
+A4. Waiting time is the total time spent in the ready queue; response time is
+    only the time until the process first gets the CPU. In non-preemptive
+    algorithms they are equal.
+
+Q5. What is the convoy effect?
+A5. In FCFS many short processes wait behind one long process, which raises
+    the average waiting time.
+
+Q6. Which algorithm gives the minimum average waiting time?
+A6. SJF (non-preemptive) among non-preemptive algorithms and SRTF overall,
+    when burst times are known.
+
+Q7. What is the problem with SJF and SRTF?
+A7. The burst time must be known or predicted, and long processes may starve.
+
+Q8. How can the next burst be predicted?
+A8. By exponential averaging: next = a * last_burst + (1 - a) * previous
+    prediction.
+
+Q9. What is starvation? How is it solved?
+A9. A process that waits indefinitely. Aging (slowly raising the priority of
+    waiting processes) solves it.
+
+Q10. Difference between SJF and SRTF?
+A10. SJF does not interrupt a running process; SRTF preempts it when a new
+     process has a shorter remaining time.
+
+Q11. How is Round Robin different from FCFS?
+A11. RR is FCFS with preemption after a time quantum.
+
+Q12. What happens if the time quantum is very large / very small?
+A12. Very large: RR becomes FCFS. Very small: too many context switches and
+     the overhead dominates.
+
+Q13. What is a context switch?
+A13. Saving the state (registers, program counter) of the running process and
+     loading the state of the next one. It is pure overhead.
+
+Q14. What is the dispatcher?
+A14. The module that gives the CPU to the process chosen by the scheduler:
+     context switch, switch to user mode, jump to the proper location.
+
+Q15. What does the Gantt chart show? What does IDLE mean in it?
+A15. The time line of CPU use. IDLE means no process had arrived yet, so the
+     CPU had nothing to run.
+
+Q16. Which algorithm in this assignment is the best for time sharing?
+A16. Round Robin, because every process gets the CPU regularly and the
+     response time is small.
+
+Q17. In the code, how is the tie between processes decided?
+A17. By earlier arrival and then input order. FCFS and RR use stable_sort, SJF
+     and SRTF replace the pick only when another process is strictly better
+     (smaller burst/remaining time, or equal and earlier arrival).
+
+Q18. Why is stable_sort used instead of sort?
+A18. stable_sort keeps the original order of elements that compare equal, so
+     processes with the same arrival time stay in the input order.
+
+Q19. What is std::iota used for?
+A19. It fills a vector with consecutive values 0, 1, 2, ..., giving the
+     process indexes that are then sorted by arrival time.
+
+Q20. Why does the program print IDLE slices?
+A20. When no process has arrived the clock must still move forward; the idle
+     interval is shown so the Gantt chart is complete and completion times are
+     correct.
+
+Q21. In SRTF, why is run = min(left, nextArrival - now)?
+A21. The running process can only be preempted when a new process arrives. So
+     it runs until it finishes or until the next arrival, then the choice is
+     made again.
+
+Q22. In Round Robin, why is admit() called before the preempted process is put
+     back in the queue?
+A22. By the usual convention, processes that arrive during the time slice are
+     queued before the process whose slice just ended.
+
+Q23. What is the time complexity of the programs?
+A23. FCFS: O(n log n) because of sorting. SJF and SRTF as written: O(n^2)
+     (a scan over all processes at every decision). RR: O(total burst time /
+     quantum + n).
+
+Q24. Can the average response time be better than the average waiting time?
+A24. Yes, in preemptive algorithms (SRTF, RR) the response time is smaller,
+     since a process may start early but wait again later. Example: in RR
+     test case 01 the average RT is 1.75 and the average WT is 5.00.
+
+Q25. Which algorithm would you choose for an interactive system and for a
+     batch system?
+A25. Interactive: Round Robin (good response time). Batch: SJF or FCFS
+     (higher throughput, less switching).

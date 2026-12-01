@@ -1,0 +1,561 @@
+======================================================================
+ASSIGNMENT 5 : DEADLOCK AVOIDANCE USING BANKER'S ALGORITHM
+======================================================================
+
+----------------------------------------------------------------------
+1. THEORY
+----------------------------------------------------------------------
+1.1 Deadlock
+  Deadlock is a situation in which two or more processes wait forever for
+  resources held by each other. It needs four conditions together (Coffman
+  conditions):
+    1. Mutual exclusion  : a resource can be used by only one process at a time.
+    2. Hold and wait     : a process holds some resources while waiting for others.
+    3. No preemption     : a resource cannot be taken away; it is released only
+                           by the process that holds it.
+    4. Circular wait     : there is a cycle of processes, each waiting for a
+                           resource held by the next.
+
+1.2 Ways of handling deadlock
+  Prevention (break one of the four conditions), avoidance (grant a request
+  only if the system stays safe: Banker's Algorithm), detection and recovery
+  (let it happen, then find and break it), and ignoring it (ostrich method,
+  used by most general purpose systems).
+
+1.3 Deadlock avoidance
+  The operating system must know in advance the maximum demand of each
+  process. Before it grants a request it checks that the resulting state is
+  safe, and grants it only then.
+
+1.4 Banker's Algorithm
+  Proposed by Dijkstra. The name comes from a banker who never gives out cash
+  in a way that would stop him from satisfying all customers. It uses:
+    Available  : free instances of each resource type (vector of size m)
+    Maximum    : the most each process may ask for (n x m matrix)
+    Allocation : what each process holds now (n x m matrix)
+    Need       : what each process may still ask for (n x m matrix)
+    Need = Maximum - Allocation
+
+1.5 Safe state and safe sequence
+  A state is safe if the processes can be arranged in an order (a safe
+  sequence <P1, P2, ..., Pn>) such that each process can finish with the
+  resources that are available plus those released by all processes earlier
+  in the order. An unsafe state is not yet a deadlock, but completion can no
+  longer be guaranteed (deadlock is possible). Safe state => no deadlock.
+
+1.6 Safety algorithm
+    1. Set Work = Available and Finish[i] = false for every process.
+    2. Find an unfinished process i with Need[i] <= Work for every resource.
+    3. Assume it finishes: Work = Work + Allocation[i], Finish[i] = true.
+    4. Repeat steps 2 and 3.
+    5. If every process finishes, the state is safe. If no process fits, the
+       state is unsafe.
+  Time complexity: O(m x n^2).
+
+1.7 Resource-request algorithm (the full Banker's Algorithm)
+  When a process Pi requests Request[i]: (1) if Request[i] > Need[i] it is an
+  error; (2) if Request[i] > Available the process must wait; (3) otherwise
+  pretend to allocate: Available -= Request, Allocation[i] += Request,
+  Need[i] -= Request, and run the safety algorithm. If the state is safe the
+  request is granted, otherwise the old state is restored and Pi waits.
+  This assignment uses the same safety test for two other changes to the
+  system: adding and removing resources.
+
+1.8 Adding resources
+  New Available = Available + Added. The addition is accepted if the new state
+  is safe. Adding resources cannot turn a safe state into an unsafe one, so
+  Case A fails only when the input is invalid.
+
+1.9 Permanent removal
+  New Available = Available - Removed. Two checks are made. First, the removed
+  amount must not be more than Available for any resource, because resources
+  held by processes cannot be taken back. Second, the new state must be safe.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+2. SAMPLE DATA USED
+----------------------------------------------------------------------
+Available = [3, 3, 2]
+
+  Process |  Allocation  |   Maximum    |     Need
+          |   A  B  C    |   A  B  C    |   A  B  C
+  --------+--------------+--------------+--------------
+    P0    |   0  1  0    |   7  5  3    |   7  4  3
+    P1    |   2  0  0    |   3  2  2    |   1  2  2
+    P2    |   3  0  2    |   9  0  2    |   6  0  0
+    P3    |   2  1  1    |   2  2  2    |   0  1  1
+    P4    |   0  0  2    |   4  3  3    |   4  3  1
+
+The Need matrix is Maximum - Allocation, for example
+P1: [3, 2, 2] - [2, 0, 0] = [1, 2, 2].
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+3. HOW THE CODE WORKS
+----------------------------------------------------------------------
+Global data
+  N = 5 processes, M = 3 resource types. held[N][M] is Allocation, limit[N][M]
+  is Maximum, need[N][M] is Need, avail is the Available vector (a
+  vector<int> named Vec through typedef). SAMPLE_HELD, SAMPLE_LIMIT and
+  SAMPLE_AVAIL contain the data given in the assignment.
+
+Functions
+  vecText(v)    : turns a vector into text like "[3, 3, 2]" for printing.
+  rowText(r)    : turns one matrix row into text like "0 1 0".
+  seqText(order): turns the safe sequence into "P1 -> P3 -> P0 -> P2 -> P4".
+  showState()   : prints the table Process / Allocation / Maximum / Need with
+                  setw for alignment and then the Available vector.
+  isSafe(work, order)
+                : the SAFETY ALGORITHM. work is a COPY of the Available vector
+                  (passed by value, so the real Available is never changed by
+                  the test). done[] is Finish. In each round it scans the
+                  processes from P0 upward and picks the first unfinished one
+                  whose Need fits in work (need[i][j] <= work[j] for all j). It
+                  adds that process's allocation to work (the process finishes
+                  and returns what it holds), marks it done and appends it to
+                  order. If a round finds no process the function returns false
+                  (unsafe). If all N processes are in order it returns true.
+                  Because the scan always restarts at P0, the order found is the
+                  one with the lowest-numbered eligible process each time.
+  verdict(work) : calls isSafe and prints "State is SAFE. Safe sequence: ..." or
+                  "State is UNSAFE. No safe sequence exists."; returns the
+                  result.
+  readVec(prompt, v)
+                : reads M numbers; returns false if one is missing or negative
+                  (and clears the input stream with cin.clear / cin.ignore).
+  addResources(): Case A. Reads the amounts to add, builds next = avail + add,
+                  prints it, runs verdict(next); only if safe it sets
+                  avail = next ("Addition ACCEPTED"), otherwise "REJECTED".
+  removeResources()
+                : Case B. Reads the amounts to remove. First check: if any
+                  amount is larger than avail it is rejected at once with
+                  "Only [..] is available" (resources held by processes cannot
+                  be removed). Second check: next = avail - cut, run verdict
+                  (next); only a safe result is accepted.
+  readData()    : typed input of Allocation, Maximum and Available. It rejects
+                  a negative allocation and a maximum smaller than the
+                  allocation (a process cannot hold more than its maximum).
+  main()        : asks "Use the sample data?"; copies the sample data or calls
+                  readData; computes need = limit - held; shows the state;
+                  runs the initial safety check (if it is unsafe the program
+                  stops: "Changes cannot be tested from an unsafe state"). Then
+                  a menu loop: 1 = add, 2 = remove, 3 = show, 0 = finish. At the
+                  end it prints the final Available and its safety.
+  Design point: a change is tested on a copy (next) and only written to
+  avail after the safety check passes, so an unsafe change can never be applied.
+
+Hand execution of the safety algorithm on the sample data (Work = [3,3,2])
+  P0 needs [7,4,3] > Work: no.   P1 needs [1,2,2] <= [3,3,2]: yes.
+     Work = [3,3,2] + [2,0,0] = [5,3,2].   Sequence: P1
+  Restart at P0: needs [7,4,3] > [5,3,2]: no.  P1 done.  P2 needs [6,0,0] > 5: no.
+  P3 needs [0,1,1] <= [5,3,2]: yes.  Work = [5,3,2] + [2,1,1] = [7,4,3].
+     Sequence: P1, P3
+  Restart: P0 needs [7,4,3] <= [7,4,3]: yes.  Work = [7,4,3] + [0,1,0] = [7,5,3].
+     Sequence: P1, P3, P0
+  P2 needs [6,0,0] <= [7,5,3]: yes. Work = [7,5,3] + [3,0,2] = [10,5,5].
+  P4 needs [4,3,1] <= [10,5,5]: yes. Work = [10,5,7].
+  Safe sequence: P1 -> P3 -> P0 -> P2 -> P4   (same as the program output)
+
+Why removing [0,1,0] is unsafe (test case 03)
+  Available becomes [3,2,2]. P1, P3, P2 and P4 can still finish, but P0 needs
+  [7,4,3] and after all the others have finished at most [10,3,7] is
+  available. There are not enough instances of B for P0 (needs 4, only 3),
+  so no safe sequence exists. P0's maximum for B is 5, which is all the B
+  instances of the system, so even one B instance removed makes P0's worst
+  case impossible.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+4. SOURCE CODE (bankers.cpp)
+----------------------------------------------------------------------
+Compile:  g++ -Wall -Wextra bankers.cpp -o bankers
+Run:      ./bankers
+----------------------------------------------------------------------
+// Banker's Algorithm (Assignment 5).
+// Checks whether the system is in a safe state, then lets us add resources
+// (Case A) or permanently remove resources (Case B). A change is accepted
+// only if the state it leads to is still safe.
+#include <iostream>
+#include <iomanip>
+#include <string>
+#include <vector>
+using namespace std;
+
+const int N = 5;                        // processes P0..P4
+const int M = 3;                        // resource types A, B, C
+
+typedef vector<int> Vec;                // one number per resource type
+
+int held[N][M];                         // allocation
+int limit[N][M];                        // maximum demand
+int need[N][M];                         // limit - held
+Vec avail(M);
+
+// the data given in the assignment
+const int SAMPLE_HELD[N][M] = {{0, 1, 0}, {2, 0, 0}, {3, 0, 2},
+                               {2, 1, 1}, {0, 0, 2}};
+const int SAMPLE_LIMIT[N][M] = {{7, 5, 3}, {3, 2, 2}, {9, 0, 2},
+                                {2, 2, 2}, {4, 3, 3}};
+const int SAMPLE_AVAIL[M] = {3, 3, 2};
+
+string vecText(const Vec &v)
+{
+    string s = "[";
+    for (int j = 0; j < M; j++)
+        s += to_string(v[j]) + (j < M - 1 ? ", " : "]");
+    return s;
+}
+
+string rowText(const int r[M])
+{
+    string s;
+    for (int j = 0; j < M; j++)
+        s += to_string(r[j]) + (j < M - 1 ? " " : "");
+    return s;
+}
+
+string seqText(const vector<int> &order)
+{
+    string s;
+    for (size_t k = 0; k < order.size(); k++)
+        s += (k ? " -> P" : "P") + to_string(order[k]);
+    return s;
+}
+
+void showState()
+{
+    cout << "\nProcess   Allocation   Maximum   Need\n";
+    cout << "          A B C        A B C     A B C\n";
+    for (int i = 0; i < N; i++)
+        cout << left << setw(10) << "P" + to_string(i)
+             << setw(13) << rowText(held[i])
+             << setw(10) << rowText(limit[i])
+             << rowText(need[i]) << "\n";
+    cout << "Available: " << vecText(avail) << "\n";
+}
+
+// Safety algorithm. Gives back true and a safe sequence if there is one.
+bool isSafe(Vec work, vector<int> &order)
+{
+    bool done[N] = {false};
+    order.clear();
+
+    while ((int)order.size() < N) {
+        int pick = -1;
+        for (int i = 0; i < N && pick == -1; i++) {
+            if (done[i])
+                continue;
+            bool fits = true;
+            for (int j = 0; j < M; j++)
+                if (need[i][j] > work[j])
+                    fits = false;
+            if (fits)
+                pick = i;
+        }
+        if (pick == -1)
+            return false;           // nobody can finish: unsafe
+
+        // pick finishes and returns everything it holds
+        for (int j = 0; j < M; j++)
+            work[j] += held[pick][j];
+        done[pick] = true;
+        order.push_back(pick);
+    }
+    return true;
+}
+
+// Prints the verdict for a proposed Available vector.
+bool verdict(const Vec &work)
+{
+    vector<int> order;
+    if (isSafe(work, order)) {
+        cout << "State is SAFE. Safe sequence: " << seqText(order) << "\n";
+        return true;
+    }
+    cout << "State is UNSAFE. No safe sequence exists.\n";
+    return false;
+}
+
+// Reads one number per resource type. False if any is missing or negative.
+bool readVec(const string &prompt, Vec &v)
+{
+    cout << prompt;
+    for (int j = 0; j < M; j++) {
+        if (!(cin >> v[j]) || v[j] < 0) {
+            cin.clear();
+            cin.ignore(1000, '\n');
+            return false;
+        }
+    }
+    return true;
+}
+
+void addResources()
+{
+    Vec add(M), next(M);
+
+    cout << "\n--- Case A: add resources ---\n";
+    if (!readVec("Resources to add (A B C): ", add)) {
+        cout << "Invalid input. Addition REJECTED.\n";
+        return;
+    }
+    for (int j = 0; j < M; j++)
+        next[j] = avail[j] + add[j];
+    cout << "Available would become " << vecText(next) << "\n";
+
+    if (verdict(next)) {
+        avail = next;
+        cout << "Addition ACCEPTED.\n";
+    } else {
+        cout << "Addition REJECTED. Available stays "
+             << vecText(avail) << "\n";
+    }
+}
+
+void removeResources()
+{
+    Vec cut(M), next(M);
+
+    cout << "\n--- Case B: remove resources permanently ---\n";
+    if (!readVec("Resources to remove (A B C): ", cut)) {
+        cout << "Invalid input. Removal REJECTED.\n";
+        return;
+    }
+
+    // only resources that are free right now can be taken away
+    for (int j = 0; j < M; j++) {
+        if (cut[j] > avail[j]) {
+            cout << "Removal REJECTED. Only " << vecText(avail)
+                 << " is available.\n";
+            return;
+        }
+    }
+    for (int j = 0; j < M; j++)
+        next[j] = avail[j] - cut[j];
+    cout << "Available would become " << vecText(next) << "\n";
+
+    if (verdict(next)) {
+        avail = next;
+        cout << "Removal ACCEPTED.\n";
+    } else {
+        cout << "Removal REJECTED. Available stays "
+             << vecText(avail) << "\n";
+    }
+}
+
+// Typed input for the three matrices. False if something is not valid.
+bool readData()
+{
+    cout << "\nAllocation (one row per process, values for A B C)\n";
+    for (int i = 0; i < N; i++) {
+        cout << "P" << i << ": ";
+        for (int j = 0; j < M; j++) {
+            if (!(cin >> held[i][j]) || held[i][j] < 0) {
+                cout << "Invalid: allocation cannot be negative.\n";
+                return false;
+            }
+        }
+    }
+
+    cout << "\nMaximum demand\n";
+    for (int i = 0; i < N; i++) {
+        cout << "P" << i << ": ";
+        for (int j = 0; j < M; j++) {
+            if (!(cin >> limit[i][j]) || limit[i][j] < held[i][j]) {
+                cout << "Invalid: maximum cannot be less than "
+                     << "allocation.\n";
+                return false;
+            }
+        }
+    }
+
+    if (!readVec("\nAvailable (A B C): ", avail)) {
+        cout << "Invalid: available cannot be negative.\n";
+        return false;
+    }
+    return true;
+}
+
+int main()
+{
+    char useSample;
+
+    cout << "===== BANKER'S ALGORITHM =====\n";
+    cout << "Use the sample data from the assignment? (y/n): ";
+    cin >> useSample;
+
+    if (useSample == 'y' || useSample == 'Y') {
+        for (int i = 0; i < N; i++)
+            for (int j = 0; j < M; j++) {
+                held[i][j] = SAMPLE_HELD[i][j];
+                limit[i][j] = SAMPLE_LIMIT[i][j];
+            }
+        for (int j = 0; j < M; j++)
+            avail[j] = SAMPLE_AVAIL[j];
+    } else if (!readData()) {
+        return 1;
+    }
+
+    for (int i = 0; i < N; i++)
+        for (int j = 0; j < M; j++)
+            need[i][j] = limit[i][j] - held[i][j];
+
+    showState();
+
+    cout << "\n--- Initial safety check ---\n";
+    if (!verdict(avail)) {
+        cout << "Changes cannot be tested from an unsafe state.\n";
+        return 0;
+    }
+
+    int choice;
+    for (;;) {
+        cout << "\nChoice (1 = add, 2 = remove, 3 = show, 0 = finish): ";
+        if (!(cin >> choice) || choice == 0)
+            break;
+        if (choice == 1)
+            addResources();
+        else if (choice == 2)
+            removeResources();
+        else if (choice == 3)
+            showState();
+        else
+            cout << "Unknown choice.\n";
+    }
+
+    cout << "\n--- Final state ---\n";
+    cout << "Available: " << vecText(avail) << "\n";
+    verdict(avail);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+5. VIVA QUESTIONS AND ANSWERS
+----------------------------------------------------------------------
+Q1. What is a deadlock? What are the four necessary conditions?
+A1. Processes waiting forever for resources held by each other. Mutual
+    exclusion, hold and wait, no preemption and circular wait must all hold.
+
+Q2. Difference between deadlock prevention and avoidance?
+A2. Prevention makes sure at least one necessary condition can never hold.
+    Avoidance allows all conditions but checks every request and grants it only
+    if the state stays safe (it needs advance knowledge of maximum demands).
+
+Q3. Difference between deadlock avoidance and deadlock detection?
+A3. Avoidance stops the system from ever entering an unsafe state. Detection
+    lets deadlock occur and then finds it (for example with a wait-for graph)
+    and recovers.
+
+Q4. What is Banker's Algorithm and who proposed it?
+A4. A deadlock avoidance algorithm by Dijkstra. It keeps the system in a safe
+    state, like a banker who never lends money in a way that could leave him
+    unable to satisfy all customers.
+
+Q5. Name the data structures of Banker's Algorithm.
+A5. Available, Maximum (Max), Allocation and Need. Need = Max - Allocation.
+
+Q6. What is a safe state? What is a safe sequence?
+A6. A state in which an order of the processes exists in which every process
+    can run to completion. That order is the safe sequence.
+
+Q7. Is an unsafe state the same as deadlock?
+A7. No. Unsafe means deadlock is possible; it may or may not happen. A safe
+    state can never lead to deadlock.
+
+Q8. Explain the safety algorithm.
+A8. Work = Available, Finish = false. Repeatedly find an unfinished process
+    with Need <= Work, add its Allocation to Work and mark it finished. If all
+    are finished the state is safe, otherwise unsafe.
+
+Q9. What is the time complexity of the safety algorithm?
+A9. O(m x n^2) for n processes and m resource types.
+
+Q10. Why does isSafe() take the Available vector by value?
+A10. The test must work on a copy. The algorithm changes work as it assumes
+     processes finish; the real Available must not change.
+
+Q11. Why can the safe sequence be different from another correct sequence?
+A11. A state may have several safe sequences. The program picks the lowest
+     numbered eligible process each time, so it prints one of them.
+
+Q12. In test case 01, why was adding [1, 0, 1] accepted and why did the sequence
+     change?
+A12. Available became [4,3,3] and a safe sequence exists (P1, P2, P3, P0, P4).
+     With more resources P2 could finish earlier than before, so the order
+     is different.
+
+Q13. Why can adding resources never make a safe state unsafe?
+A13. A safe sequence of the old state still works, because Work is only larger
+     at every step.
+
+Q14. Why is removal rejected when the amount is more than Available?
+A14. Resources held by processes cannot be taken back (no preemption); only the
+     free instances can be removed.
+
+Q15. Why was removing [0, 1, 0] unsafe although B was available?
+A15. After the removal P0 (maximum B = 5) could never get the 4 instances of B
+     it may still need, so no process order lets everybody finish.
+
+Q16. What does the program do when the initial state is unsafe?
+A16. It prints that the state is unsafe and does not test any change
+     (test case 06, Available = [0,0,0]).
+
+Q17. What does "maximum less than allocation" mean and why is it invalid?
+A17. A process cannot hold more than the maximum it declared. Need would be
+     negative.
+
+Q18. Describe the resource-request algorithm.
+A18. Check Request <= Need and Request <= Available; pretend to allocate it;
+     run the safety algorithm; grant if safe, otherwise roll back and make the
+     process wait.
+
+Q19. What are the limitations of Banker's Algorithm?
+A19. Maximum demands must be known in advance; the number of processes and
+     resources must be fixed; processes must be independent; resources must
+     be returned in finite time; and the algorithm has overhead on every
+     request.
+
+Q20. What is the wait-for graph? What is a resource-allocation graph?
+A20. A resource-allocation graph has process and resource nodes with request
+     and assignment edges; a cycle means deadlock for single-instance
+     resources. A wait-for graph removes the resource nodes. Banker's
+     Algorithm is used when resources have multiple instances.
+
+Q21. How can deadlock be recovered from?
+A21. By terminating processes (all, or one at a time) or by preempting
+     resources and rolling back a process.
+
+Q22. Why are the Allocation and Maximum matrices checked in readData()?
+A22. To reject impossible data (negative numbers or maximum below allocation)
+     before the algorithm is used on it.
+
+Q23. What do the safe sequences P1 -> P3 -> P0 -> P2 -> P4 tell us?
+A23. If the processes are run in that order and each asks for its full
+     remaining Need, each of them can get it, so all five can finish.

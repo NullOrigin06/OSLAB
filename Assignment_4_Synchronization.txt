@@ -1,0 +1,666 @@
+======================================================================
+ASSIGNMENT 4 : PROCESS SYNCHRONISATION
+   1) Producer-Consumer Problem with a Bounded Buffer
+   2) Sleeping Barber Problem
+======================================================================
+
+----------------------------------------------------------------------
+1. THEORY
+----------------------------------------------------------------------
+1.1 Race condition and critical section
+  When several threads or processes use shared data and the result depends
+  on the order in which they run, we have a race condition. The part of the
+  code that touches the shared data is the critical section. A correct
+  solution needs: mutual exclusion (only one at a time in the critical
+  section), progress (the decision who enters cannot be postponed forever) and
+  bounded waiting (no starvation).
+
+1.2 Semaphore
+  A semaphore is an integer variable that is changed only by two atomic
+  operations:
+      wait / P   : if value > 0, value-- ; otherwise block until it is > 0
+      signal / V : value++ and wake one waiting thread
+  A counting semaphore counts available resources (free slots, filled slots).
+  A binary semaphore (0 or 1) can act as a lock or as a signal between
+  threads.
+
+1.3 Mutex
+  A mutex is a lock with an owner: only the thread that locked it can unlock
+  it. It guarantees mutual exclusion for a critical section.
+
+1.4 POSIX functions used
+  pthread_create(&tid, NULL, function, arg) : start a new thread running
+        function(arg).
+  pthread_join(tid, NULL)                    : wait until that thread ends.
+  pthread_mutex_lock / unlock / destroy      : enter / leave the critical
+        section; PTHREAD_MUTEX_INITIALIZER initialises a static mutex.
+  sem_init(&s, 0, value)                     : create a semaphore with an
+        initial value (0 = shared between threads of one process).
+  sem_wait(&s)    : the P operation, blocks if the value is 0.
+  sem_trywait(&s) : like sem_wait but returns non-zero at once instead of
+        blocking.
+  sem_post(&s)    : the V operation.
+  sem_destroy(&s) : release the semaphore.
+  nanosleep       : sleep for a time given in seconds and nanoseconds (used by
+        nap(ms) to simulate work and delays).
+
+1.5 The Producer-Consumer (bounded buffer) problem
+  Producers create items and put them in a buffer of fixed size N; consumers
+  take items out. Rules: a producer must wait when the buffer is full, a
+  consumer must wait when it is empty, and only one thread may change the
+  buffer at a time. Classical solution with three synchronisation objects:
+      free_slots (counting, starts at N)  : number of empty places
+      used_slots (counting, starts at 0)  : number of filled places
+      mutex                               : protects the buffer indexes
+  Producer: wait(free_slots); lock; insert; unlock; signal(used_slots).
+  Consumer: wait(used_slots); lock; remove; unlock; signal(free_slots).
+  The wait on the counting semaphore must come BEFORE taking the mutex.
+  If a thread took the mutex first and then blocked on a semaphore, nobody
+  else could enter the critical section to release it, and a deadlock would
+  result.
+
+1.6 The Sleeping Barber problem
+  A barber shop has one barber, one barber chair and N waiting chairs. If
+  there is no customer the barber sleeps. A customer who arrives wakes the
+  barber if he sleeps, sits in a waiting chair if the barber is busy, and
+  leaves if all chairs are taken. The problem is to avoid race conditions
+  (for example a customer who sits down just as the barber goes to sleep and
+  is never served) and to serve every customer who sits down.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+2. HOW THE CODE WORKS
+----------------------------------------------------------------------
+2.1 prodcons.c (Producer-Consumer)
+  Data: ring[] is a circular array of capacity cap; head is the next place to
+  read, tail the next place to write, used the number of items now stored.
+  next_item gives every item a unique number starting at 1. produced and
+  consumed are totals used for the final check.
+  Semaphores: free_slots (starts at cap) and used_slots (starts at 0).
+  Mutex: buf_lock protects ring, head, tail, used, next_item and the counters.
+
+  nap(ms)       : converts milliseconds into a struct timespec and calls
+                  nanosleep. Used to simulate the time to make and to use an
+                  item (MAKE_MS = 40, USE_MS = 60) and the start delays.
+  producer(arg) : sleeps for the producer start delay, then repeats
+                  per_producer times:
+                    - sem_trywait(&free_slots). If it fails the buffer is full,
+                      so the message "buffer full, waiting for space" is printed
+                      and then sem_wait blocks until a slot is free. (trywait
+                      is used only to be able to print this message.)
+                    - lock the mutex, take the next item number, store it at
+                      tail, move tail in a circle with (tail + 1) % cap,
+                      used++, produced++, print it, unlock.
+                    - sem_post(&used_slots) tells a consumer that an item is
+                      ready; then nap(MAKE_MS).
+  consumer(arg) : sleeps for the consumer start delay, then loops forever:
+                    - sem_trywait(&used_slots); if it fails it prints "buffer
+                      empty, waiting for an item" and blocks in sem_wait.
+                    - lock, read ring[head], move head in a circle, used--.
+                    - if the item is STOP_ITEM (0) it prints the stop message,
+                      unlocks, posts free_slots and leaves the loop.
+                    - otherwise consumed++, print, unlock,
+                      sem_post(&free_slots), nap(USE_MS).
+  ask(msg, lo, hi, out) : prints the question, reads an integer with scanf and
+                  returns true only if it was read and lies between lo and hi.
+  main()        : reads the six inputs (buffer size, number of producers and
+                  consumers, items per producer, producer and consumer start
+                  delay); one wrong value prints "Invalid input." and ends.
+                  It initialises the semaphores, creates np producer threads and
+                  nc consumer threads and joins all producers. Then it sends
+                  one STOP item per consumer ("poison pill"): sem_wait on
+                  free_slots, lock, store 0, unlock, sem_post on used_slots.
+                  Finally it joins the consumers, prints
+                  "Produced X, consumed Y, left in buffer Z -> all good" if
+                  X == Y and Z == 0, and destroys the semaphores and mutex.
+  Why a STOP item? Consumers loop forever; a special value (0, because real
+  items start at 1) tells each consumer to leave after all real items have been
+  consumed, so no item is lost.
+  The start delays (700 ms) are used only to demonstrate the "buffer full"
+  and "buffer empty" cases.
+
+2.2 barbershop.c (Sleeping Barber)
+  Data: chairs (number of waiting chairs), waiting (customers now in the
+  waiting room), line[] a circular queue of the customer ids in the order in
+  which they sat down, barber_asleep and closing flags, counters served and
+  turned_away.
+  Synchronisation: someone_waiting (semaphore, 0): the barber sleeps on it and
+  every customer who sits down posts it; finished[i] (one semaphore per
+  customer, 0): the barber posts it when the haircut of customer i+1 is done;
+  room (mutex) protects the waiting room data and the printing.
+
+  barber(arg)   : loops:
+                    - lock; if nobody waits and the shop is not closing, set
+                      barber_asleep and print "goes to sleep"; unlock.
+                    - sem_wait(&someone_waiting): the barber sleeps here until a
+                      customer (or main at closing time) posts.
+                    - lock; if waiting == 0 and closing, unlock and leave the loop.
+                    - otherwise take the first id from line[], waiting--, clear
+                      barber_asleep, print "starts cutting customer c", unlock.
+                    - nap(cut_ms): the haircut, done OUTSIDE the lock so that
+                      new customers can still come in.
+                    - lock; served++; print "finished customer c"; unlock;
+                      sem_post(&finished[c - 1]) to release that customer.
+                  After the loop it prints that the shop is closed.
+  customer(arg) : lock; print "walks in". If waiting == chairs all chairs are
+                  taken: turned_away++, print, unlock and the thread ends.
+                  Otherwise put the id in line[], waiting++, print "sits down",
+                  and if the barber was asleep print "wakes the barber up".
+                  sem_post(&someone_waiting), unlock, then
+                  sem_wait(&finished[id - 1]) until the haircut is done and
+                  print "got the haircut, leaves".
+  main()        : reads chairs (1-99), number of customers (0-100), the gap
+                  between arrivals and the haircut time (100-5000 ms); invalid
+                  input ends the program. It starts the barber thread, waits
+                  OPENING_PAUSE (400 ms) so the barber can fall asleep first,
+                  then creates the customer threads with nap(gap_ms) between
+                  arrivals, joins all customers, sets closing = 1, prints the
+                  closing message and posts someone_waiting once to wake the
+                  barber so he can go home. It joins the barber and prints
+                  "Customers: n, served: s, turned away: t -> all accounted for"
+                  if served + turned_away == n.
+  The mutex around "check waiting / take a chair / post" makes the whole
+  decision atomic, which removes the race between a customer sitting down and
+  the barber going to sleep.
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+3. CODE
+----------------------------------------------------------------------
+>>> Assignment 1 : prodcons.c
+    Compile:  gcc -Wall -Wextra -pthread prodcons.c -o prodcons
+----------------------------------------------------------------------
+/*
+ * OS Assignment 04 - Q1
+ * Producer / Consumer with a bounded (circular) buffer.
+ *
+ * Two counting semaphores keep track of free and filled slots,
+ * and one mutex protects the buffer indexes.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <time.h>
+
+#define MAX_SLOTS   100
+#define MAX_THREADS 50
+#define STOP_ITEM   0       /* real items start at 1, so 0 can mean "stop" */
+#define MAKE_MS     40      /* pretend it takes this long to make an item */
+#define USE_MS      60      /* ...and this long to use one up             */
+
+static int ring[MAX_SLOTS];
+static int cap;
+static int head = 0, tail = 0, used = 0;
+
+static int next_item = 1;
+static int produced = 0, consumed = 0;
+static int per_producer;
+static int prod_delay_ms, cons_delay_ms;
+
+static sem_t free_slots;    /* empty places left in the buffer  */
+static sem_t used_slots;    /* filled places waiting to be read */
+static pthread_mutex_t buf_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void nap(int ms)
+{
+    struct timespec t = { ms / 1000, (ms % 1000) * 1000000L };
+    nanosleep(&t, NULL);
+}
+
+static void *producer(void *arg)
+{
+    int id = *(int *)arg;
+
+    nap(prod_delay_ms);
+
+    for (int k = 0; k < per_producer; k++) {
+        /* if there is no room we say so first, then block */
+        if (sem_trywait(&free_slots) != 0) {
+            printf("Producer %d: buffer full, waiting for space\n", id);
+            sem_wait(&free_slots);
+        }
+
+        pthread_mutex_lock(&buf_lock);
+        int item = next_item++;
+        ring[tail] = item;
+        tail = (tail + 1) % cap;
+        used++;
+        produced++;
+        printf("Producer %d: put item %d  [buffer %d/%d]\n",
+               id, item, used, cap);
+        pthread_mutex_unlock(&buf_lock);
+
+        sem_post(&used_slots);
+        nap(MAKE_MS);
+    }
+    return NULL;
+}
+
+static void *consumer(void *arg)
+{
+    int id = *(int *)arg;
+
+    nap(cons_delay_ms);
+
+    for (;;) {
+        if (sem_trywait(&used_slots) != 0) {
+            printf("Consumer %d: buffer empty, waiting for an item\n", id);
+            sem_wait(&used_slots);
+        }
+
+        pthread_mutex_lock(&buf_lock);
+        int item = ring[head];
+        head = (head + 1) % cap;
+        used--;
+
+        if (item == STOP_ITEM) {
+            printf("Consumer %d: got the stop signal, exiting\n", id);
+            pthread_mutex_unlock(&buf_lock);
+            sem_post(&free_slots);
+            break;
+        }
+
+        consumed++;
+        printf("Consumer %d: took item %d  [buffer %d/%d]\n",
+               id, item, used, cap);
+        pthread_mutex_unlock(&buf_lock);
+
+        sem_post(&free_slots);
+        nap(USE_MS);
+    }
+    return NULL;
+}
+
+/* read one number and make sure it is inside [lo, hi] */
+static int ask(const char *msg, int lo, int hi, int *out)
+{
+    printf("%s", msg);
+    if (scanf("%d", out) != 1)
+        return 0;
+    return *out >= lo && *out <= hi;
+}
+
+int main(void)
+{
+    int np, nc;
+    pthread_t ptid[MAX_THREADS], ctid[MAX_THREADS];
+    int pid[MAX_THREADS], cid[MAX_THREADS];
+
+    printf("===== BOUNDED BUFFER : PRODUCERS AND CONSUMERS =====\n");
+
+    if (!ask("Buffer size (1-100): ", 1, MAX_SLOTS, &cap) ||
+        !ask("How many producers (1-50): ", 1, MAX_THREADS, &np) ||
+        !ask("How many consumers (1-50): ", 1, MAX_THREADS, &nc) ||
+        !ask("Items made by each producer: ", 1, 1000, &per_producer) ||
+        !ask("Producer start delay in ms: ", 0, 10000, &prod_delay_ms) ||
+        !ask("Consumer start delay in ms: ", 0, 10000, &cons_delay_ms)) {
+        printf("Invalid input.\n");
+        return 1;
+    }
+    printf("\n");
+
+    sem_init(&free_slots, 0, cap);
+    sem_init(&used_slots, 0, 0);
+
+    for (int i = 0; i < np; i++) {
+        pid[i] = i + 1;
+        pthread_create(&ptid[i], NULL, producer, &pid[i]);
+    }
+    for (int i = 0; i < nc; i++) {
+        cid[i] = i + 1;
+        pthread_create(&ctid[i], NULL, consumer, &cid[i]);
+    }
+
+    for (int i = 0; i < np; i++)
+        pthread_join(ptid[i], NULL);
+
+    /* nobody is producing any more, so give every consumer one stop item */
+    printf("Main: producers are done, sending %d stop signal(s)\n", nc);
+    for (int i = 0; i < nc; i++) {
+        sem_wait(&free_slots);
+        pthread_mutex_lock(&buf_lock);
+        ring[tail] = STOP_ITEM;
+        tail = (tail + 1) % cap;
+        used++;
+        pthread_mutex_unlock(&buf_lock);
+        sem_post(&used_slots);
+    }
+
+    for (int i = 0; i < nc; i++)
+        pthread_join(ctid[i], NULL);
+
+    printf("\nProduced %d, consumed %d, left in buffer %d -> %s\n",
+           produced, consumed, used,
+           (produced == consumed && used == 0) ? "all good" : "MISMATCH");
+
+    sem_destroy(&free_slots);
+    sem_destroy(&used_slots);
+    pthread_mutex_destroy(&buf_lock);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+>>> Assignment 2 : barbershop.c
+    Compile:  gcc -Wall -Wextra -pthread barbershop.c -o barbershop
+----------------------------------------------------------------------
+/*
+ * OS Assignment 04 - Q2
+ * Sleeping Barber problem.
+ *
+ * The barber sleeps on a semaphore until a customer sits down.
+ * Every customer also has a semaphore of their own which the barber
+ * posts once the haircut is over. One mutex guards the waiting room.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <time.h>
+
+#define MAX_CUST        100
+#define OPENING_PAUSE   400     /* ms for the barber to doze off first */
+
+static int chairs;
+static int waiting = 0;                 /* customers sitting in the waiting room */
+static int line[MAX_CUST];              /* ids in the order they sat down */
+static int line_head = 0, line_tail = 0;
+
+static int barber_asleep = 0;
+static int closing = 0;
+static int served = 0, turned_away = 0;
+static int gap_ms, cut_ms;
+
+static sem_t someone_waiting;       /* the barber sleeps on this one */
+static sem_t finished[MAX_CUST];    /* posted when customer i+1 is done */
+static pthread_mutex_t room = PTHREAD_MUTEX_INITIALIZER;
+
+static void nap(int ms)
+{
+    struct timespec t = { ms / 1000, (ms % 1000) * 1000000L };
+    nanosleep(&t, NULL);
+}
+
+static void *barber(void *arg)
+{
+    (void)arg;
+
+    for (;;) {
+        pthread_mutex_lock(&room);
+        if (waiting == 0 && !closing) {
+            barber_asleep = 1;
+            printf("Barber: nobody waiting, goes to sleep\n");
+        }
+        pthread_mutex_unlock(&room);
+
+        sem_wait(&someone_waiting);
+
+        pthread_mutex_lock(&room);
+        if (waiting == 0 && closing) {      /* woken just to be told we close */
+            pthread_mutex_unlock(&room);
+            break;
+        }
+        int c = line[line_head];
+        line_head = (line_head + 1) % MAX_CUST;
+        waiting--;
+        barber_asleep = 0;
+        printf("Barber: starts cutting customer %d  (chairs in use: %d/%d)\n",
+               c, waiting, chairs);
+        pthread_mutex_unlock(&room);
+
+        nap(cut_ms);                        /* the actual haircut */
+
+        pthread_mutex_lock(&room);
+        served++;
+        printf("Barber: finished customer %d\n", c);
+        pthread_mutex_unlock(&room);
+
+        sem_post(&finished[c - 1]);
+    }
+
+    printf("Barber: shop is closed, going home\n");
+    return NULL;
+}
+
+static void *customer(void *arg)
+{
+    int id = *(int *)arg;
+
+    pthread_mutex_lock(&room);
+    printf("Customer %d: walks in\n", id);
+
+    if (waiting == chairs) {
+        turned_away++;
+        printf("Customer %d: all chairs taken, leaves without a haircut\n",
+               id);
+        pthread_mutex_unlock(&room);
+        return NULL;
+    }
+
+    line[line_tail] = id;
+    line_tail = (line_tail + 1) % MAX_CUST;
+    waiting++;
+    printf("Customer %d: sits down  (chairs in use: %d/%d)\n",
+           id, waiting, chairs);
+
+    if (barber_asleep) {
+        barber_asleep = 0;
+        printf("Customer %d: wakes the barber up\n", id);
+    }
+    sem_post(&someone_waiting);
+    pthread_mutex_unlock(&room);
+
+    sem_wait(&finished[id - 1]);
+    printf("Customer %d: got the haircut, leaves\n", id);
+    return NULL;
+}
+
+static int ask(const char *msg, int lo, int hi, int *out)
+{
+    printf("%s", msg);
+    if (scanf("%d", out) != 1)
+        return 0;
+    return *out >= lo && *out <= hi;
+}
+
+int main(void)
+{
+    int n;
+    pthread_t barber_tid, cust_tid[MAX_CUST];
+    int ids[MAX_CUST];
+
+    printf("===== SLEEPING BARBER SHOP =====\n");
+
+    if (!ask("Waiting chairs (1-99): ", 1, 99, &chairs) ||
+        !ask("Number of customers (0-100): ", 0, MAX_CUST, &n) ||
+        !ask("Gap between arrivals in ms: ", 0, 5000, &gap_ms) ||
+        !ask("Haircut time in ms (100-5000): ", 100, 5000, &cut_ms)) {
+        printf("Invalid input.\n");
+        return 1;
+    }
+    printf("\n");
+
+    sem_init(&someone_waiting, 0, 0);
+    for (int i = 0; i < n; i++)
+        sem_init(&finished[i], 0, 0);
+
+    printf("Shop opens.\n");
+    pthread_create(&barber_tid, NULL, barber, NULL);
+    nap(OPENING_PAUSE);
+
+    for (int i = 0; i < n; i++) {
+        ids[i] = i + 1;
+        pthread_create(&cust_tid[i], NULL, customer, &ids[i]);
+        if (i < n - 1)
+            nap(gap_ms);
+    }
+
+    /* turned-away customers finish at once, the others after their cut */
+    for (int i = 0; i < n; i++)
+        pthread_join(cust_tid[i], NULL);
+
+    pthread_mutex_lock(&room);
+    closing = 1;
+    pthread_mutex_unlock(&room);
+    printf("Main: no more customers, closing the shop\n");
+    sem_post(&someone_waiting);             /* wake the barber to leave */
+
+    pthread_join(barber_tid, NULL);
+
+    printf("\nCustomers: %d, served: %d, turned away: %d -> %s\n",
+           n, served, turned_away,
+           (served + turned_away == n) ? "all accounted for" : "MISMATCH");
+
+    for (int i = 0; i < n; i++)
+        sem_destroy(&finished[i]);
+    sem_destroy(&someone_waiting);
+    pthread_mutex_destroy(&room);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+4. VIVA QUESTIONS AND ANSWERS
+----------------------------------------------------------------------
+Q1. What is a race condition?
+A1. A situation where the result depends on the order in which threads
+    access shared data. Example: two producers both read tail and write
+    into the same slot.
+
+Q2. What is the critical section problem? What conditions must a solution
+    satisfy?
+A2. Making sure that only one thread executes the code that touches shared
+    data at a time. A solution needs mutual exclusion, progress and bounded
+    waiting.
+
+Q3. What is a semaphore? What are wait and signal?
+A3. An integer with two atomic operations. wait decrements it, blocking if it
+    is 0; signal increments it and wakes a waiting thread.
+
+Q4. Difference between a counting and a binary semaphore?
+A4. A counting semaphore can have any non-negative value (number of free
+    resources); a binary one is only 0 or 1.
+
+Q5. Difference between a mutex and a semaphore?
+A5. A mutex is a lock owned by the thread that locked it and only that thread
+    unlocks it. A semaphore has no owner, can be posted by another thread and
+    can count; it is also used for signalling.
+
+Q6. Describe the bounded-buffer problem.
+A6. Producers put items into a finite buffer and consumers remove them.
+    Producers must wait when it is full and consumers when it is empty, and
+    buffer access must be mutually exclusive.
+
+Q7. Why are two semaphores and a mutex needed?
+A7. free_slots makes a producer wait when the buffer is full; used_slots makes a
+    consumer wait when it is empty; the mutex protects head, tail and used.
+
+Q8. What are the initial values of free_slots and used_slots?
+A8. free_slots = buffer size N, used_slots = 0.
+
+Q9. What would happen if the producer locked the mutex before sem_wait?
+A9. If the buffer is full the producer would hold the mutex and block in
+    sem_wait; the consumer could not get the mutex to remove an item, so both
+    would wait forever (deadlock).
+
+Q10. Why is the buffer circular?
+A10. head and tail wrap around with the modulo operator, so the array is
+     reused without shifting elements.
+
+Q11. What is the purpose of the STOP item?
+A11. It tells a consumer to exit after all real items were consumed. One stop
+     item is sent per consumer.
+
+Q12. Why does the program use sem_trywait before sem_wait?
+A12. Only to detect that the thread will have to block, so it can print the
+     message "buffer full" / "buffer empty". The real waiting is done by
+     sem_wait.
+
+Q13. How does the program show that no item is lost or repeated?
+A13. It prints Produced X, consumed Y, left in buffer Z and checks X == Y and
+     Z == 0. Items are also numbered uniquely under the mutex.
+
+Q14. What does capacity 1 show in test case 05?
+A14. With one slot every put must be followed by a take, so threads wait for
+     each other all the time, but the result is still correct.
+
+Q15. What does pthread_join do?
+A15. It blocks until the given thread ends. main joins the producers first and
+     only then sends the stop items, so no stop item can come before real data.
+
+Q16. What does sem_init(&s, 0, v) mean?
+A16. The second argument 0 means the semaphore is shared between the threads of
+     one process (not between processes); v is the initial value.
+
+Q17. Explain the Sleeping Barber problem.
+A17. One barber and a shop with N waiting chairs. No customers: the barber
+     sleeps. A customer wakes him or waits in a chair; if no chair is free the
+     customer leaves. The solution must avoid races and serve everybody who
+     sits down.
+
+Q18. Which synchronisation objects are used in the barber program?
+A18. The semaphore someone_waiting (barber sleeps on it), one semaphore
+     finished[i] per customer, and the mutex room for the waiting room.
+
+Q19. Why does each customer have a semaphore of its own?
+A19. So the barber can release exactly the customer whose haircut is finished,
+     and the customer can wait without busy waiting.
+
+Q20. Why is the haircut (nap) done outside the mutex?
+A20. If the mutex were held, new customers could not enter or leave while a
+     haircut is in progress. The lock is needed only to change shared data.
+
+Q21. Which customers are turned away?
+A21. Those who arrive when waiting == chairs (all waiting chairs taken). In
+     test case 05, customers 5 to 10 were turned away.
+
+Q22. How is the barber woken at closing time?
+A22. main sets closing = 1 and posts someone_waiting once. The barber wakes,
+     sees waiting == 0 and closing, and leaves its loop.
+
+Q23. Why is there an OPENING_PAUSE of 400 ms?
+A23. So the barber thread starts first and goes to sleep before the first
+     customer arrives; otherwise the "wakes the barber up" case would not be
+     shown reliably.
+
+Q24. Can deadlock or starvation happen in these programs?
+A24. Deadlock is avoided because the semaphore wait comes before or outside
+     the mutex and every lock is released. Customers are served in first-come
+     order (queue), so none starves.
+
+Q25. Name other classical synchronisation problems.
+A25. Readers-Writers, Dining Philosophers, Cigarette Smokers.
+
+Q26. What is a monitor / condition variable? Could it be used here?
+A26. A monitor groups shared data with the functions that use it and allows
+     only one thread inside at a time; condition variables (pthread_cond_wait
+     / pthread_cond_signal) let a thread wait for a condition. Yes, both
+     problems can be solved with a mutex and condition variables instead of
+     semaphores.

@@ -1,0 +1,1635 @@
+======================================================================
+LAB ASSIGNMENT 2 : INTER-PROCESS COMMUNICATION (IPC)
+   Practical 1 : Shared Memory in C
+   Practical 2 : fork() and Pipes in C
+======================================================================
+
+----------------------------------------------------------------------
+1. THEORY
+----------------------------------------------------------------------
+1.1 Why IPC is needed
+  Every process has its own private virtual address space, so one process
+  cannot read the variables of another. To cooperate, processes need an
+  IPC mechanism provided by the kernel. Main mechanisms: pipes, FIFOs
+  (named pipes), message queues, shared memory, semaphores, sockets, signals.
+
+1.2 Shared memory (System V)
+  The kernel creates a memory segment and maps it into the virtual address
+  space of every process that attaches it. After attaching, the processes
+  read and write it like ordinary memory. It is the fastest IPC method
+  because after the setup there is no system call and no copying of data
+  through the kernel. The price: the kernel provides NO synchronisation, so
+  the processes must coordinate themselves (flags, semaphores, mutexes).
+  The segment is not deleted when a process ends. It stays in the kernel
+  until it is removed with shmctl(IPC_RMID) (or ipcrm, or a reboot).
+
+  System calls used:
+   key_t / key      : an integer name (for example 0x5678) that independent
+                      processes use to find the same segment (ftok() can
+                      generate a key from a file name).
+   shmget(key, size, flags)
+                    : create or find a segment. IPC_CREAT creates it if it
+                      does not exist; the low bits (0666) are the access
+                      permissions. Returns the segment id (shmid) or -1.
+   shmat(shmid, addr, flag)
+                    : attach (map) the segment. addr = NULL lets the kernel
+                      choose the address. Returns a pointer, or (void *)-1 on
+                      error. Flag SHM_RDONLY maps it read-only.
+   shmdt(ptr)       : detach the segment from this process (does not delete).
+   shmctl(shmid, IPC_RMID, NULL)
+                    : mark the segment for removal; it is destroyed when the
+                      last process detaches.
+   Useful shell commands: ipcs -m (list segments), ipcrm -m <id> (remove).
+
+  Synchronisation used in the tasks: a status flag inside the shared memory.
+  One process sets the flag when data is ready, the other waits in a loop
+  ("polling") with usleep() and then clears or changes the flag. This works
+  here because there is exactly one writer and one reader and the flag values
+  change in a fixed order. A real system would use semaphores or mutexes.
+
+1.3 Pipes
+  A pipe is a kernel buffer with two file descriptors: pipe_fd[0] is the read
+  end and pipe_fd[1] is the write end. Data written at one end is read at the
+  other end in the same order (FIFO). An unnamed pipe is one-way (half
+  duplex) and can only be shared between related processes, because the
+  descriptors are inherited by fork(). For two-way talk two pipes are used.
+  Important behaviours:
+   - read() blocks while the pipe is empty and a write end is still open.
+   - read() returns 0 (end of file) when the pipe is empty and ALL write ends
+     are closed. That is why every process closes the end it does not use.
+   - write() blocks when the pipe is full (about 64 KB on Linux).
+   - Data is a stream of bytes: integers, arrays and structs are sent as raw
+     bytes with write(fd, &x, sizeof x) and read back with the same size.
+
+1.4 fork(), wait() and waitpid()
+  fork() creates a copy of the calling process. It returns the child's pid to
+  the parent, 0 to the child and -1 on error. Both continue from the same
+  point. The child gets copies of all open file descriptors, so the pipe is
+  available in both. wait(NULL) makes the parent wait until a child finishes
+  (so the child is not left as a zombie); waitpid(pid, NULL, 0) waits for one
+  particular child. getpid() returns the id of the calling process.
+
+1.5 Other functions used
+  perror(msg)     : prints msg and the text of the last system error.
+  usleep(us)      : sleeps for a number of microseconds.
+  strncpy/strcpy/strlen : string copy and length (strlen + 1 includes '\0').
+  malloc / free   : dynamic memory (used to receive an array of unknown size).
+  tolower, isdigit, isspace : character classification from <ctype.h>.
+  exit(n)         : ends the process (a child uses it so it does not run the
+                    parent's code that follows).
+
+
+
+
+
+
+
+======================================================================
+PRACTICAL 1 : IPC USING SHARED MEMORY IN C
+======================================================================
+Overview: Shared memory provides direct memory access between independent
+processes by mapping a memory segment into their virtual address spaces,
+giving high-throughput communication without copying.
+
+Compile / run style used: gcc -Wall -o <name> <file>.c && ./<name>
+
+
+----------------------------------------------------------------------
+TASK 1 : WRITE DATA TO SHARED MEMORY   (p1_t1_shm_writer.c)
+----------------------------------------------------------------------
+Problem: Create a shared memory segment using shmget(), attach it using
+shmat() and write character data into it.
+
+How it works:
+  - SHM_KEY 0x5678 is the agreed key; BUFFER_SIZE is 1024 bytes.
+  - shmget(SHM_KEY, BUFFER_SIZE, 0666 | IPC_CREAT) creates the segment with
+    read/write permission for everybody and returns the segment id. If it
+    returns a negative value, perror prints the reason and the program exits.
+  - shmat(shmid, NULL, 0) maps the segment and returns a char pointer.
+    The test "== (char *)-1" is how shmat reports an error.
+  - strncpy copies the message into the segment; at most BUFFER_SIZE-1 bytes
+    are copied and the last byte is set to '\0' by hand, so the string is
+    always terminated.
+  - shmdt detaches. The segment still exists in the kernel, so the reader can
+    use it later (this is the point of the task).
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY 0x5678
+#define BUFFER_SIZE 1024
+
+int main() {
+    // Allocate shared memory segment
+    int shmid = shmget(SHM_KEY, BUFFER_SIZE, 0666 | IPC_CREAT);
+    if (shmid < 0) {
+        perror("shmget failed");
+        exit(1);
+    }
+    printf("[Writer PID: %d] Shared memory created with ID: %d\n", getpid(), shmid);
+
+    // Attach shared memory segment to process address space
+    char *shared_mem = (char *)shmat(shmid, NULL, 0);
+    if (shared_mem == (char *)-1) {
+        perror("shmat failed");
+        exit(1);
+    }
+    printf("[Writer PID: %d] Attached at address: %p\n", getpid(), (void *)shared_mem);
+
+    // Write message into shared memory
+    const char *message = "Parth Nikam [PRN: 202401040178] - OS Lab IPC Shared Memory Initialized";
+    strncpy(shared_mem, message, BUFFER_SIZE - 1);
+    shared_mem[BUFFER_SIZE - 1] = '\0';
+    printf("[Writer PID: %d] Successfully wrote data: \"%s\"\n", getpid(), shared_mem);
+
+    // Detach from shared memory
+    shmdt(shared_mem);
+    printf("[Writer PID: %d] Detached from shared memory successfully.\n", getpid());
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 2 : READ DATA FROM SHARED MEMORY   (p1_t2_shm_reader.c)
+----------------------------------------------------------------------
+Problem: Access the existing segment with shmget(), read and display the
+stored data, detach with shmdt() and remove the segment with
+shmctl(IPC_RMID).
+
+How it works:
+  - shmget(SHM_KEY, BUFFER_SIZE, 0666) has NO IPC_CREAT, so it only looks for
+    an existing segment. If the writer has not been run it fails (that is the
+    reason for the message "ensure writer is executed first").
+  - shmat maps the same physical memory, so the reader sees the string the
+    writer stored. The attach address differs between processes (virtual
+    addresses are per process) but the data is the same.
+  - The string is printed directly from the shared pointer.
+  - shmdt detaches, then shmctl(shmid, IPC_RMID, NULL) deletes the segment so
+    that no unused segment is left in the system.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY 0x5678
+#define BUFFER_SIZE 1024
+
+int main() {
+    // Locate existing shared memory segment
+    int shmid = shmget(SHM_KEY, BUFFER_SIZE, 0666);
+    if (shmid < 0) {
+        perror("shmget failed (ensure writer is executed first)");
+        exit(1);
+    }
+    printf("[Reader PID: %d] Located shared memory ID: %d\n", getpid(), shmid);
+
+    // Attach to shared memory segment
+    char *shared_mem = (char *)shmat(shmid, NULL, 0);
+    if (shared_mem == (char *)-1) {
+        perror("shmat failed");
+        exit(1);
+    }
+    printf("[Reader PID: %d] Attached at address: %p\n", getpid(), (void *)shared_mem);
+
+    // Read and display data
+    printf("[Reader PID: %d] Data read from shared memory: \"%s\"\n", getpid(), shared_mem);
+
+    // Detach from shared memory
+    shmdt(shared_mem);
+    printf("[Reader PID: %d] Detached from shared memory.\n", getpid());
+
+    // Destroy the shared memory segment
+    shmctl(shmid, IPC_RMID, NULL);
+    printf("[Reader PID: %d] Shared memory segment successfully removed from system.\n", getpid());
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 3 : STORE MULTIPLE VALUES IN SHARED MEMORY
+         (p1_t3_multi_writer.c and p1_t3_multi_reader.c)
+----------------------------------------------------------------------
+Problem: Define a structure (struct StudentRecord) in shared memory, write
+several fields from a writer process and display them in a formatted table
+from a reader process.
+
+How it works:
+  - Both programs contain the same struct definition: int roll_no, char
+    prn[16], char name[32], char course[32], float marks[3], float gpa.
+    sizeof(struct StudentRecord) is 100 bytes (4 + 16 + 32 + 32 + 12 + 4, no
+    padding needed because every member is 4-byte aligned).
+  - The segment is created with the size sizeof(struct StudentRecord) and a
+    different key (0x5679), so it does not clash with task 1.
+  - shmat returns a pointer that is cast to struct StudentRecord *, so the
+    members are used with the arrow operator (rec->roll_no).
+  - strcpy fills the character arrays, plain assignment fills numbers.
+  - The reader prints a table with printf field widths (%-26s, %-26.2f) and
+    then removes the segment.
+  - Rule: both processes must use the identical struct layout, and a shared
+    structure must not contain pointers (a pointer is only valid in the
+    address space of the process that created it).
+
+CODE A : writer
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_MULTI 0x5679
+
+struct StudentRecord {
+    int roll_no;
+    char prn[16];
+    char name[32];
+    char course[32];
+    float marks[3];
+    float gpa;
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_MULTI, sizeof(struct StudentRecord), 0666 | IPC_CREAT);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct StudentRecord *rec = (struct StudentRecord *)shmat(shmid, NULL, 0);
+    if (rec == (void *)-1) { perror("shmat"); exit(1); }
+
+    rec->roll_no = 200;
+    strcpy(rec->prn, "202401040178");
+    strcpy(rec->name, "Parth Sandeep Nikam");
+    strcpy(rec->course, "Operating Systems Lab");
+    rec->marks[0] = 94.5f;
+    rec->marks[1] = 89.0f;
+    rec->marks[2] = 96.5f;
+    rec->gpa = 9.35f;
+
+    printf("[Multi-Writer PID: %d] Stored structured student record into shared memory:\n", getpid());
+    printf("  Roll No : %d | PRN: %s\n", rec->roll_no, rec->prn);
+    printf("  Name    : %s\n", rec->name);
+    printf("  Subject : %s\n", rec->course);
+    printf("  Marks   : [%.1f, %.1f, %.1f] | GPA: %.2f\n", rec->marks[0], rec->marks[1], rec->marks[2], rec->gpa);
+
+    shmdt(rec);
+    return 0;
+}
+----------------------------------------------------------------------
+CODE B : reader
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_MULTI 0x5679
+
+struct StudentRecord {
+    int roll_no;
+    char prn[16];
+    char name[32];
+    char course[32];
+    float marks[3];
+    float gpa;
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_MULTI, sizeof(struct StudentRecord), 0666);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct StudentRecord *rec = (struct StudentRecord *)shmat(shmid, NULL, 0);
+    if (rec == (void *)-1) { perror("shmat"); exit(1); }
+
+    printf("[Multi-Reader PID: %d] Retrieved structured student data from shared memory:\n", getpid());
+    printf("  +-----------------------+-----------------------------+\n");
+    printf("  | Field                 | Value                       |\n");
+    printf("  +-----------------------+-----------------------------+\n");
+    printf("  | Roll Number           | %-26d |\n", rec->roll_no);
+    printf("  | Student PRN           | %-26s |\n", rec->prn);
+    printf("  | Full Name             | %-26s |\n", rec->name);
+    printf("  | Course / Subject      | %-26s |\n", rec->course);
+    printf("  | Lab Marks (M1,M2,M3) | %.1f, %.1f, %.1f              |\n", rec->marks[0], rec->marks[1], rec->marks[2]);
+    printf("  | Cumulative GPA        | %-26.2f |\n", rec->gpa);
+    printf("  +-----------------------+-----------------------------+\n");
+
+    shmdt(rec);
+    shmctl(shmid, IPC_RMID, NULL);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 4 : SHARED MEMORY CALCULATOR   (client = writer, server = reader)
+         (p1_t4_shm_calc_writer.c and p1_t4_shm_calc_reader.c)
+----------------------------------------------------------------------
+Problem: A producer-consumer calculator. The client writes the operands and
+the operator in shared memory; the server computes and writes the result back.
+
+How it works:
+  - struct ShmCalculator holds num1, num2, op, result and status.
+    status: 0 = init, 1 = request ready, 2 = result ready.
+  - Writer (client): writes 45 and 15 and '*', then sets status = 1 LAST (the
+    flag is the signal that the data is complete). Then it loops
+    "while (status != 2) usleep(100000)" and waits for the result.
+  - Reader (server): polls "while (status != 1)", then a switch on the
+    operator computes +, -, *, / (division by zero gives 0), stores the
+    result, sets status = 2, detaches and removes the segment.
+  - They are started together with:  ./shm_calc_writer & ./shm_calc_reader
+    (the & puts the writer in the background so the reader can start).
+  - usleep inside the polling loop stops the process from using 100% CPU.
+
+CODE A : writer (client)
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_CALC 0x5680
+
+struct ShmCalculator {
+    double num1;
+    double num2;
+    char op;
+    double result;
+    int status; // 0: Init, 1: Ready to Compute, 2: Computed
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_CALC, sizeof(struct ShmCalculator), 0666 | IPC_CREAT);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct ShmCalculator *calc = (struct ShmCalculator *)shmat(shmid, NULL, 0);
+    if (calc == (void *)-1) { perror("shmat"); exit(1); }
+
+    calc->num1 = 45.0;
+    calc->num2 = 15.0;
+    calc->op = '*';
+    calc->status = 1; // Signal reader
+
+    printf("[Calc-Writer PID: %d] Written arithmetic expression to shared memory:\n", getpid());
+    printf("  Operand 1: %.2f\n", calc->num1);
+    printf("  Operand 2: %.2f\n", calc->num2);
+    printf("  Operator : %c\n", calc->op);
+    printf("[Calc-Writer PID: %d] Waiting for reader process to compute result...\n", getpid());
+
+    while (calc->status != 2) {
+        usleep(100000); // 100ms sleep
+    }
+
+    printf("[Calc-Writer PID: %d] Result received from Reader: %.2f %c %.2f = %.2f\n",
+           getpid(), calc->num1, calc->op, calc->num2, calc->result);
+
+    shmdt(calc);
+    return 0;
+}
+----------------------------------------------------------------------
+CODE B : reader (server)
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_CALC 0x5680
+
+struct ShmCalculator {
+    double num1;
+    double num2;
+    char op;
+    double result;
+    int status; // 0: Init, 1: Ready to Compute, 2: Computed
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_CALC, sizeof(struct ShmCalculator), 0666);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct ShmCalculator *calc = (struct ShmCalculator *)shmat(shmid, NULL, 0);
+    if (calc == (void *)-1) { perror("shmat"); exit(1); }
+
+    printf("[Calc-Reader PID: %d] Polling shared memory for calculation request...\n", getpid());
+    while (calc->status != 1) {
+        usleep(100000);
+    }
+
+    switch (calc->op) {
+        case '+': calc->result = calc->num1 + calc->num2; break;
+        case '-': calc->result = calc->num1 - calc->num2; break;
+        case '*': calc->result = calc->num1 * calc->num2; break;
+        case '/': calc->result = (calc->num2 != 0) ? (calc->num1 / calc->num2) : 0; break;
+        default: calc->result = 0; break;
+    }
+
+    printf("[Calc-Reader PID: %d] Computed: %.2f %c %.2f = %.2f\n",
+           getpid(), calc->num1, calc->op, calc->num2, calc->result);
+
+    calc->status = 2; // Signal writer that calculation is complete
+    shmdt(calc);
+    shmctl(shmid, IPC_RMID, NULL);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 5 : TWO-WAY COMMUNICATION IN SHARED MEMORY
+         (p1_t5_twoway_p1.c and p1_t5_twoway_p2.c)
+----------------------------------------------------------------------
+Problem: Bidirectional communication between two processes using one segment
+with status flags for a request / response handshake.
+
+How it works:
+  - struct TwoWayChannel has request_val, square_res, cube_res and flag.
+    flag: 0 = idle, 1 = request ready, 2 = response ready.
+  - Process 1 (client) writes 14 into request_val and sets flag = 1.
+  - Process 2 (server) waits for flag == 1, reads n, computes n*n = 196 and
+    n*n*n = 2744, writes both into the same segment and sets flag = 2.
+  - The client sees flag == 2 and prints the answer. So data moves in both
+    directions through one memory area; the flag tells whose turn it is.
+  - Process 2 removes the segment at the end.
+
+CODE A : process 1 (client)
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_TWOWAY 0x5681
+
+struct TwoWayChannel {
+    int request_val;
+    int square_res;
+    int cube_res;
+    int flag; // 0: idle, 1: req_ready, 2: resp_ready
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_TWOWAY, sizeof(struct TwoWayChannel), 0666 | IPC_CREAT);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct TwoWayChannel *ch = (struct TwoWayChannel *)shmat(shmid, NULL, 0);
+    if (ch == (void *)-1) { perror("shmat"); exit(1); }
+
+    ch->request_val = 14;
+    ch->flag = 1; // Send request to P2
+
+    printf("[Process-1 (Client) PID: %d] Sent query number: %d to shared memory\n", getpid(), ch->request_val);
+    printf("[Process-1 (Client) PID: %d] Awaiting computation response from Process-2...\n", getpid());
+
+    while (ch->flag != 2) {
+        usleep(100000);
+    }
+
+    printf("[Process-1 (Client) PID: %d] Received Response from Process-2:\n", getpid());
+    printf("  Input Value : %d\n", ch->request_val);
+    printf("  Square (n^2): %d\n", ch->square_res);
+    printf("  Cube   (n^3): %d\n", ch->cube_res);
+
+    shmdt(ch);
+    return 0;
+}
+----------------------------------------------------------------------
+CODE B : process 2 (server)
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_TWOWAY 0x5681
+
+struct TwoWayChannel {
+    int request_val;
+    int square_res;
+    int cube_res;
+    int flag; // 0: idle, 1: req_ready, 2: resp_ready
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_TWOWAY, sizeof(struct TwoWayChannel), 0666);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct TwoWayChannel *ch = (struct TwoWayChannel *)shmat(shmid, NULL, 0);
+    if (ch == (void *)-1) { perror("shmat"); exit(1); }
+
+    printf("[Process-2 (Server) PID: %d] Waiting for client query in shared memory...\n", getpid());
+    while (ch->flag != 1) {
+        usleep(100000);
+    }
+
+    int n = ch->request_val;
+    ch->square_res = n * n;
+    ch->cube_res = n * n * n;
+    printf("[Process-2 (Server) PID: %d] Read: %d -> Computed Square: %d, Cube: %d\n",
+           getpid(), n, ch->square_res, ch->cube_res);
+
+    ch->flag = 2; // Signal client
+    shmdt(ch);
+    shmctl(shmid, IPC_RMID, NULL);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 6 : SYNCHRONISATION CHALLENGE
+         (p1_t6_sync_writer.c and p1_t6_sync_reader.c)
+----------------------------------------------------------------------
+Problem: A synchronised producer-consumer buffer in shared memory using a
+state machine (EMPTY, FILLED, DONE) so that there is no race and the packets
+arrive in order.
+
+How it works:
+  - struct SyncBuffer has packet_id, data_payload and status:
+        0 = EMPTY  (writer may write)
+        1 = FILLED (reader may read)
+        2 = DONE   (writer has finished)
+  - Writer: sets status = 0, then for packets 1 to 5 it waits until status is
+    0, writes packet_id = i and data_payload = i*100 + 25 (125, 225, ...),
+    and sets status = 1. After the loop it waits until the reader has taken
+    the last packet (status 0 again) and sets status = 2 (DONE).
+  - Reader: loops forever. If status == 1 it prints the packet and sets
+    status = 0 (this is the acknowledgement that frees the buffer). If
+    status == 2 it prints the end message and breaks. Then it detaches and
+    removes the segment.
+  - Because each side only writes the buffer when it is "its turn" according
+    to the state, the two processes never touch the data at the same time,
+    and packets 1..5 are always received in order without loss.
+  - Limit: this works only for one writer and one reader. With more processes
+    a real semaphore or mutex is needed. Also, a segment left over from an
+    earlier run could still hold status = 2, so segments should be removed
+    (ipcrm) between runs.
+
+CODE A : writer
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_SYNC 0x5682
+#define TOTAL_PACKETS 5
+
+struct SyncBuffer {
+    int packet_id;
+    int data_payload;
+    int status; // 0: EMPTY (Writer can write), 1: FILLED (Reader can read), 2: DONE
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_SYNC, sizeof(struct SyncBuffer), 0666 | IPC_CREAT);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct SyncBuffer *buf = (struct SyncBuffer *)shmat(shmid, NULL, 0);
+    if (buf == (void *)-1) { perror("shmat"); exit(1); }
+
+    buf->status = 0; // Initialize buffer as EMPTY
+    printf("[Sync Writer PID: %d] Beginning synchronized packet transmission (%d packets)...\n",
+           getpid(), TOTAL_PACKETS);
+
+    for (int i = 1; i <= TOTAL_PACKETS; i++) {
+        // Wait until buffer is EMPTY
+        while (buf->status != 0) {
+            usleep(50000);
+        }
+
+        buf->packet_id = i;
+        buf->data_payload = i * 100 + 25;
+        printf("[Sync Writer PID: %d] -> Wrote Packet #%d [Payload: %d]\n",
+               getpid(), buf->packet_id, buf->data_payload);
+
+        buf->status = 1; // Mark buffer as FILLED
+    }
+
+    // Wait for reader to finish final read
+    while (buf->status != 0) {
+        usleep(50000);
+    }
+    buf->status = 2; // Signal DONE
+    printf("[Sync Writer PID: %d] All packets written and acknowledged successfully.\n", getpid());
+
+    shmdt(buf);
+    return 0;
+}
+----------------------------------------------------------------------
+CODE B : reader
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <unistd.h>
+
+#define SHM_KEY_SYNC 0x5682
+
+struct SyncBuffer {
+    int packet_id;
+    int data_payload;
+    int status; // 0: EMPTY, 1: FILLED, 2: DONE
+};
+
+int main() {
+    int shmid = shmget(SHM_KEY_SYNC, sizeof(struct SyncBuffer), 0666);
+    if (shmid < 0) { perror("shmget"); exit(1); }
+
+    struct SyncBuffer *buf = (struct SyncBuffer *)shmat(shmid, NULL, 0);
+    if (buf == (void *)-1) { perror("shmat"); exit(1); }
+
+    printf("[Sync Reader PID: %d] Listening for synchronized data packets...\n", getpid());
+
+    while (1) {
+        if (buf->status == 1) { // FILLED
+            printf("[Sync Reader PID: %d] <- Received Packet #%d [Payload: %d] (ACK sent)\n",
+                   getpid(), buf->packet_id, buf->data_payload);
+            buf->status = 0; // Mark buffer as EMPTY (Acknowledge)
+        } else if (buf->status == 2) { // DONE
+            printf("[Sync Reader PID: %d] Writer signaled end of transmission. Session finished.\n", getpid());
+            break;
+        }
+        usleep(50000);
+    }
+
+    shmdt(buf);
+    shmctl(shmid, IPC_RMID, NULL);
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+======================================================================
+PRACTICAL 2 : IPC USING fork() AND PIPES IN C
+======================================================================
+Overview: An unnamed pipe is a kernel-managed one-way FIFO byte stream. With
+fork() it lets a parent and a child process communicate.
+
+Pattern used in all tasks:
+    int fd[2]; pipe(fd);            // fd[0] = read end, fd[1] = write end
+    pid_t pid = fork();             // parent: pid > 0, child: pid == 0
+    parent: close(fd[0]); write(fd[1], ...); close(fd[1]); wait(NULL);
+    child : close(fd[1]); read(fd[0], ...);  close(fd[0]);
+Each process closes the pipe end it does not use.
+
+
+----------------------------------------------------------------------
+TASK 1 : SEND A MESSAGE FROM PARENT TO CHILD   (p2_t1_pipe_msg.c)
+----------------------------------------------------------------------
+Problem: Basic IPC between parent and child with pipe() and fork().
+
+How it works:
+  - pipe(pipe_fd) creates the pipe; -1 means failure.
+  - fork() duplicates the process. The check "pid < 0" handles failure.
+  - Parent (pid > 0): closes the read end, writes the string with
+    strlen(msg) + 1 bytes (the +1 sends the terminating '\0'), closes the
+    write end (this signals end of data) and calls wait(NULL).
+  - Child (pid == 0): closes the write end, read() blocks until the data
+    arrives and fills the buffer, then it prints the message.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+#define BUFFER_SIZE 256
+
+int main() {
+    int pipe_fd[2];
+    if (pipe(pipe_fd) == -1) {
+        perror("pipe creation failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process: Writes to pipe
+        close(pipe_fd[0]); // Close unused read end
+        const char *msg = "Operating Systems Lab: IPC Pipe Communication Verified!";
+        printf("[Parent PID: %d] Sending message to Child [PID: %d]...\n", getpid(), pid);
+        write(pipe_fd[1], msg, strlen(msg) + 1);
+        close(pipe_fd[1]); // Close write end after sending
+        wait(NULL); // Wait for child process to finish
+    } else {
+        // Child Process: Reads from pipe
+        close(pipe_fd[1]); // Close unused write end
+        char buffer[BUFFER_SIZE];
+        read(pipe_fd[0], buffer, BUFFER_SIZE);
+        printf("[Child PID: %d] Successfully received message from Parent:\n  \"%s\"\n", getpid(), buffer);
+        close(pipe_fd[0]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 2 : SEND AN INTEGER FROM PARENT TO CHILD   (p2_t2_pipe_int.c)
+----------------------------------------------------------------------
+Problem: The parent sends an integer (binary data) through the pipe and the
+child reads and verifies it.
+
+How it works:
+  - An int is sent as raw bytes: write(fd, &send_number, sizeof(send_number)).
+    The child reads exactly sizeof(int) bytes into received_number.
+  - No string conversion is needed; the same 4 bytes are copied, so there is
+    no loss of data. The value 20240178 is the "token" that is sent.
+  - NOTE: the file in the report has no #include <stdlib.h> but it uses
+    exit(1). Older compilers only warn about this; newer versions of gcc
+    report it as an error, in which case #include <stdlib.h> must be added.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main() {
+    int pipe_fd[2];
+    if (pipe(pipe_fd) == -1) {
+        perror("pipe failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(pipe_fd[0]);
+        int send_number = 20240178; // Student PRN Token
+        printf("[Parent PID: %d] Transmitting integer token [%d] to Child [PID: %d]...\n",
+               getpid(), send_number, pid);
+        write(pipe_fd[1], &send_number, sizeof(send_number));
+        close(pipe_fd[1]);
+        wait(NULL);
+    } else {
+        // Child Process
+        close(pipe_fd[1]);
+        int received_number = 0;
+        read(pipe_fd[0], &received_number, sizeof(received_number));
+        printf("[Child PID: %d] Received integer from Parent: %d\n", getpid(), received_number);
+        printf("[Child PID: %d] Verification: Integer IPC data integrity checked.\n", getpid());
+        close(pipe_fd[0]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 3 : PARENT SENDS A NUMBER, CHILD CALCULATES SQUARE AND CUBE
+         (p2_t3_pipe_square.c)
+----------------------------------------------------------------------
+Problem: The parent sends a number; the child displays its square and cube.
+
+How it works:
+  - Parent sends 18 as an int.
+  - The child reads it and computes the square and cube using long long
+    (the cast (long long)num makes the multiplication use 64 bits, so large
+    values do not overflow an int).
+  - 18 x 18 = 324 and 18 x 18 x 18 = 5832. %lld is the printf format for
+    long long.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main() {
+    int pipe_fd[2];
+    if (pipe(pipe_fd) == -1) {
+        perror("pipe failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(pipe_fd[0]);
+        int input_val = 18;
+        printf("[Parent PID: %d] Sending integer value: %d to Child [PID: %d] for square calculation...\n",
+               getpid(), input_val, pid);
+        write(pipe_fd[1], &input_val, sizeof(input_val));
+        close(pipe_fd[1]);
+        wait(NULL);
+    } else {
+        // Child Process
+        close(pipe_fd[1]);
+        int num = 0;
+        read(pipe_fd[0], &num, sizeof(num));
+        long long square = (long long)num * num;
+        long long cube = (long long)num * num * num;
+        printf("[Child PID: %d] Received number: %d\n", getpid(), num);
+        printf("[Child PID: %d] -> Calculated Square (n^2) = %lld\n", getpid(), square);
+        printf("[Child PID: %d] -> Calculated Cube   (n^3) = %lld\n", getpid(), cube);
+        close(pipe_fd[0]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 4 : SEND AN ARRAY FROM PARENT TO CHILD   (p2_t4_pipe_array.c)
+----------------------------------------------------------------------
+Problem: The parent sends a whole array of integers; the child calculates
+sum, average, minimum and maximum.
+
+How it works:
+  - The child does not know how many numbers are coming, so the parent first
+    sends the length (array_len) and then the whole array with one write of
+    sizeof(data_array) bytes. This "length first, then data" is a simple
+    message format.
+  - The child reads the length, allocates memory with malloc(len * sizeof(int)),
+    reads len integers, prints them while accumulating the sum and keeping the
+    min and max, then prints the statistics. free() releases the memory.
+  - Sum = 14+28+56+70+98+42+84 = 392; average = 392 / 7 = 56.00 (the sum is
+    cast to float before dividing so the average is not truncated).
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main() {
+    int pipe_fd[2];
+    if (pipe(pipe_fd) == -1) {
+        perror("pipe failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(pipe_fd[0]);
+        int data_array[] = {14, 28, 56, 70, 98, 42, 84};
+        int array_len = sizeof(data_array) / sizeof(data_array[0]);
+
+        printf("[Parent PID: %d] Sending array of %d elements to Child [PID: %d]:\n  { ",
+               getpid(), array_len, pid);
+        for (int i = 0; i < array_len; i++) printf("%d ", data_array[i]);
+        printf("}\n");
+        write(pipe_fd[1], &array_len, sizeof(array_len));
+        write(pipe_fd[1], data_array, sizeof(data_array));
+        close(pipe_fd[1]);
+        wait(NULL);
+    } else {
+        // Child Process
+        close(pipe_fd[1]);
+        int len = 0;
+        read(pipe_fd[0], &len, sizeof(len));
+
+        int *arr = (int *)malloc(len * sizeof(int));
+        read(pipe_fd[0], arr, len * sizeof(int));
+
+        int sum = 0, min_val = arr[0], max_val = arr[0];
+        printf("[Child PID: %d] Successfully received %d array elements:\n  Elements: [ ", getpid(), len);
+        for (int i = 0; i < len; i++) {
+            printf("%d ", arr[i]);
+            sum += arr[i];
+            if (arr[i] < min_val) min_val = arr[i];
+            if (arr[i] > max_val) max_val = arr[i];
+        }
+        printf("]\n");
+        printf("[Child PID: %d] Statistical Analysis of Received Array:\n", getpid());
+        printf("  Total Sum = %d | Average = %.2f | Min = %d | Max = %d\n",
+               sum, (float)sum / len, min_val, max_val);
+
+        free(arr);
+        close(pipe_fd[0]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 5 : PARENT SENDS A STRING, CHILD COUNTS CHARACTERS
+         (p2_t5_pipe_count.c)
+----------------------------------------------------------------------
+Problem: The parent sends a string; the child counts vowels, consonants,
+digits and spaces.
+
+How it works:
+  - The parent sends the string with its '\0' (strlen + 1 bytes).
+  - The child reads it into a 512-byte buffer and loops over each character.
+    tolower() makes the test case-insensitive. A letter a-z is a vowel if it
+    is a, e, i, o or u, otherwise a consonant. isdigit() counts digits,
+    isspace() counts spaces and everything else is a special character.
+  - The result is printed as a table.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+#define BUFFER_SIZE 512
+
+int main() {
+    int pipe_fd[2];
+    if (pipe(pipe_fd) == -1) {
+        perror("pipe failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(pipe_fd[0]);
+        const char *text = "MIT AOE Pune - Operating Systems Lab (Batch C2, Roll C2-200)";
+        printf("[Parent PID: %d] Sending string to Child [PID: %d]:\n  \"%s\"\n", getpid(), pid, text);
+        write(pipe_fd[1], text, strlen(text) + 1);
+        close(pipe_fd[1]);
+        wait(NULL);
+    } else {
+        // Child Process
+        close(pipe_fd[1]);
+        char buffer[BUFFER_SIZE];
+        read(pipe_fd[0], buffer, BUFFER_SIZE);
+
+        int vowels = 0, consonants = 0, digits = 0, spaces = 0, special = 0;
+        int total = strlen(buffer);
+
+        for (int i = 0; buffer[i] != '\0'; i++) {
+            char ch = tolower(buffer[i]);
+            if (ch >= 'a' && ch <= 'z') {
+                if (ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u')
+                    vowels++;
+                else
+                    consonants++;
+            } else if (isdigit(buffer[i])) {
+                digits++;
+            } else if (isspace(buffer[i])) {
+                spaces++;
+            } else {
+                special++;
+            }
+        }
+
+        printf("[Child PID: %d] String Character Analysis:\n", getpid());
+        printf("  +----------------------+------+\n");
+        printf("  | Character Category   | Count|\n");
+        printf("  +----------------------+------+\n");
+        printf("  | Total Characters     | %-4d |\n", total);
+        printf("  | Vowels               | %-4d |\n", vowels);
+        printf("  | Consonants           | %-4d |\n", consonants);
+        printf("  | Numeric Digits       | %-4d |\n", digits);
+        printf("  | Spaces / Whitespace  | %-4d |\n", spaces);
+        printf("  | Special Characters   | %-4d |\n", special);
+        printf("  +----------------------+------+\n");
+
+        close(pipe_fd[0]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 6 : TWO-WAY COMMUNICATION USING TWO PIPES   (p2_t6_pipe_twoway.c)
+----------------------------------------------------------------------
+Problem: Full two-way communication between parent and child with two
+independent pipes.
+
+How it works:
+  - p2c_pipe carries data Parent -> Child, c2p_pipe carries data
+    Child -> Parent. A pipe is one-way, so two are needed.
+  - Parent: closes p2c read end and c2p write end, sends "PING...", closes
+    the p2c write end, then read()s the reply from c2p and prints it.
+  - Child: closes p2c write end and c2p read end, reads the request, prints
+    it, sends "PONG..." through c2p and closes it.
+  - The order (parent sends, then reads; child reads, then sends) avoids
+    deadlock: if both only read first, both would wait forever.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+#define BUFFER_SIZE 256
+
+int main() {
+    int p2c_pipe[2]; // Parent to Child pipe
+    int c2p_pipe[2]; // Child to Parent pipe
+
+    if (pipe(p2c_pipe) == -1 || pipe(c2p_pipe) == -1) {
+        perror("pipes creation failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(p2c_pipe[0]); // Close P2C read end
+        close(c2p_pipe[1]); // Close C2P write end
+
+        const char *parent_msg = "PING: Client Query from Parent Process";
+        printf("[Parent PID: %d] Transmitting request via Pipe 1: \"%s\"\n", getpid(), parent_msg);
+        write(p2c_pipe[1], parent_msg, strlen(parent_msg) + 1);
+        close(p2c_pipe[1]);
+
+        char reply[BUFFER_SIZE];
+        read(c2p_pipe[0], reply, BUFFER_SIZE);
+        printf("[Parent PID: %d] Received acknowledgment via Pipe 2: \"%s\"\n", getpid(), reply);
+        close(c2p_pipe[0]);
+        wait(NULL);
+    } else {
+        // Child Process
+        close(p2c_pipe[1]); // Close P2C write end
+        close(c2p_pipe[0]); // Close C2P read end
+
+        char request[BUFFER_SIZE];
+        read(p2c_pipe[0], request, BUFFER_SIZE);
+        printf("[Child PID: %d] Received request from Parent: \"%s\"\n", getpid(), request);
+        close(p2c_pipe[0]);
+
+        const char *child_reply = "PONG: Acknowledged by Child Process (Status OK)";
+        printf("[Child PID: %d] Sending response back to Parent...\n", getpid());
+        write(c2p_pipe[1], child_reply, strlen(child_reply) + 1);
+        close(c2p_pipe[1]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 7 : PARENT-CHILD SORTING CHALLENGE   (p2_t7_pipe_sort.c)
+----------------------------------------------------------------------
+Problem: The parent sends an unsorted array through pipe 1, the child sorts
+it with bubble sort and sends the sorted array back through pipe 2.
+
+How it works:
+  - Parent sends n and then the 8 numbers (64 25 12 88 34 11 90 47) to the
+    child, closes its write end, and reads n integers from the c2p pipe.
+  - Child reads n and the array into arr[32], calls bubble_sort(arr, n) and
+    writes the sorted array back.
+  - bubble_sort(): two nested loops; the inner loop compares neighbours
+    arr[j] and arr[j+1] and swaps them with a temp variable when they are in
+    the wrong order. After pass i the i largest values are in place at the
+    end. Time O(n^2).
+  - The parent prints the sorted array: 11 12 25 34 47 64 88 90.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+void bubble_sort(int arr[], int n) {
+    for (int i = 0; i < n - 1; i++) {
+        for (int j = 0; j < n - i - 1; j++) {
+            if (arr[j] > arr[j + 1]) {
+                int temp = arr[j];
+                arr[j] = arr[j + 1];
+                arr[j + 1] = temp;
+            }
+        }
+    }
+}
+
+int main() {
+    int p2c[2];
+    int c2p[2];
+
+    if (pipe(p2c) == -1 || pipe(c2p) == -1) {
+        perror("pipe creation failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(p2c[0]);
+        close(c2p[1]);
+
+        int original_array[] = {64, 25, 12, 88, 34, 11, 90, 47};
+        int n = sizeof(original_array) / sizeof(original_array[0]);
+
+        printf("[Parent PID: %d] Unsorted Array sent to Child:\n  [ ", getpid());
+        for (int i = 0; i < n; i++) printf("%d ", original_array[i]);
+        printf("]\n");
+
+        write(p2c[1], &n, sizeof(n));
+        write(p2c[1], original_array, sizeof(original_array));
+        close(p2c[1]);
+
+        int sorted_array[32];
+        read(c2p[0], sorted_array, n * sizeof(int));
+        close(c2p[0]);
+
+        printf("[Parent PID: %d] Received Sorted Array from Child Process:\n  [ ", getpid());
+        for (int i = 0; i < n; i++) printf("%d ", sorted_array[i]);
+        printf("]\n");
+        printf("[Parent PID: %d] Sorting Challenge Successfully Verified.\n", getpid());
+        wait(NULL);
+    } else {
+        // Child Process
+        close(p2c[1]);
+        close(c2p[0]);
+
+        int n = 0;
+        read(p2c[0], &n, sizeof(n));
+        int arr[32];
+        read(p2c[0], arr, n * sizeof(int));
+        close(p2c[0]);
+
+        printf("[Child PID: %d] Sorting %d elements using Bubble Sort...\n", getpid(), n);
+        bubble_sort(arr, n);
+
+        write(c2p[1], arr, n * sizeof(int));
+        close(c2p[1]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 8 : PIPE-BASED MINI CALCULATOR   (p2_t8_pipe_calc.c)
+----------------------------------------------------------------------
+Problem: The parent sends a calculation request (operands and operator) as a
+structure; the child computes and returns a result structure.
+
+How it works:
+  - struct CalcRequest {double a, b; char op;} is sent as one block with
+    write(p2c[1], &req, sizeof(req)).
+  - struct CalcResponse {double result; int error_code;} is returned the same
+    way. error_code: 0 = OK, 1 = division by zero, 2 = invalid operator.
+  - The child uses a switch on req.op; for '/' it checks b != 0 first.
+  - The parent prints the result if error_code is 0, otherwise the error code.
+  - Designated initialisers such as { .a = 84.0, .b = 12.0, .op = '/' } set
+    members by name. Sending a struct as raw bytes is safe here because both
+    processes are copies of the same program (same struct layout).
+  - 84 / 12 = 7.00.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+struct CalcRequest {
+    double a;
+    double b;
+    char op;
+};
+
+struct CalcResponse {
+    double result;
+    int error_code; // 0: OK, 1: Division by zero, 2: Invalid op
+};
+
+int main() {
+    int p2c[2];
+    int c2p[2];
+
+    if (pipe(p2c) == -1 || pipe(c2p) == -1) {
+        perror("pipe creation failed");
+        exit(1);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("fork failed");
+        exit(1);
+    }
+
+    if (pid > 0) {
+        // Parent Process
+        close(p2c[0]);
+        close(c2p[1]);
+
+        struct CalcRequest req = { .a = 84.0, .b = 12.0, .op = '/' };
+        printf("[Parent PID: %d] Sending Calculation Request: %.2f %c %.2f\n",
+               getpid(), req.a, req.op, req.b);
+
+        write(p2c[1], &req, sizeof(req));
+        close(p2c[1]);
+
+        struct CalcResponse res;
+        read(c2p[0], &res, sizeof(res));
+        close(c2p[0]);
+
+        if (res.error_code == 0) {
+            printf("[Parent PID: %d] Calculation Result from Child: %.2f %c %.2f = %.2f\n",
+                   getpid(), req.a, req.op, req.b, res.result);
+        } else {
+            printf("[Parent PID: %d] Calculation Error from Child (Code: %d)\n", getpid(), res.error_code);
+        }
+        wait(NULL);
+    } else {
+        // Child Process
+        close(p2c[1]);
+        close(c2p[0]);
+
+        struct CalcRequest req;
+        read(p2c[0], &req, sizeof(req));
+        close(p2c[0]);
+
+        struct CalcResponse res = { .result = 0.0, .error_code = 0 };
+        switch (req.op) {
+            case '+': res.result = req.a + req.b; break;
+            case '-': res.result = req.a - req.b; break;
+            case '*': res.result = req.a * req.b; break;
+            case '/':
+                if (req.b != 0) res.result = req.a / req.b;
+                else res.error_code = 1;
+                break;
+            default: res.error_code = 2; break;
+        }
+
+        printf("[Child PID: %d] Executed computation -> Result = %.2f\n", getpid(), res.result);
+        write(c2p[1], &res, sizeof(res));
+        close(c2p[1]);
+    }
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+TASK 9 : MULTIPLE CHILD PROCESSES WITH DEDICATED PIPES   (p2_t9_pipe_multi.c)
+----------------------------------------------------------------------
+Problem: The parent creates two child processes and gives each its own task
+through its own pipe.
+
+How it works:
+  - pipe1 belongs to Child 1 and pipe2 to Child 2. Both pipes are created
+    before the first fork, so both children inherit all four descriptors; each
+    child therefore closes the descriptors it does not need (its own write
+    end and the other child's pipe).
+  - Child 1 reads N = 15 and computes the sum of the first N natural
+    numbers = 120. Child 2 reads M = 7 and computes 7! = 5040 (long long).
+    Each child ends with exit(0) so that it does not run the parent's code.
+  - Parent closes both read ends, writes 15 into pipe1 and 7 into pipe2,
+    closes the write ends and calls waitpid(pid1) and waitpid(pid2) to wait
+    for both children.
+  - The children run at the same time, so the order of their messages can
+    change from run to run.
+  - NOTE: if the output of this program is redirected to a file or a pipe,
+    the first printf (before fork) may appear several times, because the
+    unflushed stdio buffer is copied by fork(). On a terminal the output is
+    line buffered and appears once, as in the report.
+
+CODE
+----------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+
+int main() {
+    int pipe1[2]; // Pipe for Child 1
+    int pipe2[2]; // Pipe for Child 2
+
+    if (pipe(pipe1) == -1 || pipe(pipe2) == -1) {
+        perror("pipes creation failed");
+        exit(1);
+    }
+
+    printf("[Parent PID: %d] Spawning Child 1 and Child 2 for concurrent task distribution...\n", getpid());
+
+    pid_t pid1 = fork();
+    if (pid1 == 0) {
+        // Child Process 1: Task A (Compute Sum of Sequence)
+        close(pipe1[1]); // Close write end
+        close(pipe2[0]); close(pipe2[1]); // Close unused pipe2
+
+        int n = 0;
+        read(pipe1[0], &n, sizeof(n));
+        close(pipe1[0]);
+
+        int sum = 0;
+        for (int i = 1; i <= n; i++) sum += i;
+        printf("[Child 1 PID: %d] Task: Sum of first %d natural numbers = %d\n", getpid(), n, sum);
+        exit(0);
+    }
+
+    pid_t pid2 = fork();
+    if (pid2 == 0) {
+        // Child Process 2: Task B (Compute Factorial)
+        close(pipe2[1]); // Close write end
+        close(pipe1[0]); close(pipe1[1]); // Close unused pipe1
+
+        int m = 0;
+        read(pipe2[0], &m, sizeof(m));
+        close(pipe2[0]);
+
+        long long fact = 1;
+        for (int i = 1; i <= m; i++) fact *= i;
+        printf("[Child 2 PID: %d] Task: Factorial of %d (%d!) = %lld\n", getpid(), m, m, fact);
+        exit(0);
+    }
+
+    // Parent Process
+    close(pipe1[0]);
+    close(pipe2[0]);
+
+    int task1_val = 15;
+    int task2_val = 7;
+
+    printf("[Parent PID: %d] Delegating task N=%d to Child 1 [PID: %d]\n", getpid(), task1_val, pid1);
+    write(pipe1[1], &task1_val, sizeof(task1_val));
+    close(pipe1[1]);
+
+    printf("[Parent PID: %d] Delegating task M=%d to Child 2 [PID: %d]\n", getpid(), task2_val, pid2);
+    write(pipe2[1], &task2_val, sizeof(task2_val));
+    close(pipe2[1]);
+
+    // Wait for both children
+    waitpid(pid1, NULL, 0);
+    waitpid(pid2, NULL, 0);
+    printf("[Parent PID: %d] All child processes completed execution successfully.\n", getpid());
+
+    return 0;
+}
+----------------------------------------------------------------------
+
+
+
+
+
+
+
+----------------------------------------------------------------------
+VIVA QUESTIONS AND ANSWERS (LAB ASSIGNMENT 2)
+----------------------------------------------------------------------
+Q1. What is IPC? Name the IPC mechanisms.
+A1. IPC is the set of mechanisms that let separate processes exchange data
+    and synchronise: pipes, named pipes (FIFO), message queues, shared
+    memory, semaphores, sockets and signals.
+
+Q2. Why is shared memory the fastest IPC method?
+A2. After the setup, processes access the data with ordinary memory
+    instructions. There is no system call and no copy of the data into and out
+    of the kernel for each message, unlike pipes or message queues.
+
+Q3. What is the main problem with shared memory?
+A3. There is no built-in synchronisation. Two processes can read and write at
+    the same time (race condition), so a flag, semaphore or mutex is needed.
+
+Q4. Explain shmget(), shmat(), shmdt() and shmctl().
+A4. shmget creates/finds a segment and returns its id; shmat maps it into the
+    process address space and returns a pointer; shmdt unmaps it; shmctl with
+    IPC_RMID marks it for deletion.
+
+Q5. What does IPC_CREAT do and what does 0666 mean?
+A5. IPC_CREAT creates the segment if it does not exist. 0666 gives read and
+    write permission to owner, group and others.
+
+Q6. What is the key (0x5678)? How can two programs agree on it?
+A6. An integer name for the segment. Both programs use the same constant, or
+    both call ftok() with the same file name and project id.
+
+Q7. What does shmat return on failure?
+A7. (void *)-1, not NULL. That is why the code compares with (char *)-1.
+
+Q8. What happens to the segment when the writer exits?
+A8. It stays in the kernel. It is removed only by shmctl(IPC_RMID), ipcrm or a
+    reboot. ipcs -m shows it.
+
+Q9. Difference between shmdt and shmctl(IPC_RMID)?
+A9. shmdt only detaches the segment from this process. IPC_RMID marks the
+    segment for destruction; it is really freed after the last detach.
+
+Q10. Why was IPC_CREAT not given in the reader?
+A10. The reader must use the segment created by the writer. Without
+     IPC_CREAT shmget fails if the segment does not exist.
+
+Q11. Why does each process print a different address after shmat?
+A11. Addresses are virtual and per process. They map to the same physical
+     memory.
+
+Q12. Why can a struct with pointers not be shared?
+A12. A pointer holds an address that is valid only in one process. In the other
+     process it points somewhere else.
+
+Q13. What is the purpose of the status flag in tasks 4, 5 and 6?
+A13. It is a simple handshake: it tells which process may use the data now
+     (request ready, response ready, buffer empty, buffer filled, done).
+
+Q14. What is polling / busy waiting? Why usleep?
+A14. Repeatedly checking a condition in a loop. usleep puts the process to
+     sleep for a short time between checks, so the CPU is not wasted.
+
+Q15. Why is the flag set AFTER the data is written?
+A15. The reader treats the flag as "data is complete". If the flag were set
+     first the reader could read half-written data. (On modern multiprocessor
+     systems a memory barrier or atomic operation is also needed to make sure
+     the order is kept; semaphores handle this.)
+
+Q16. How would you do real synchronisation for shared memory?
+A16. With semaphores (System V semget or POSIX sem_t placed in shared
+     memory) or a process-shared mutex.
+
+Q17. What is a pipe? Is it one-way or two-way?
+A17. A kernel buffer used as a FIFO byte stream. An unnamed pipe is one-way;
+     for two-way communication two pipes are used (task 6).
+
+Q18. What is returned by pipe() and what are fd[0] and fd[1]?
+A18. pipe() returns 0 on success and -1 on error and fills the array: fd[0] is
+     the read end and fd[1] is the write end.
+
+Q19. What does fork() return?
+A19. The child's pid in the parent, 0 in the child, and -1 if it fails.
+
+Q20. Why do we close the unused ends of the pipe?
+A20. read() returns end-of-file only when all write ends are closed. If the
+     reader keeps a write end open it may wait forever. It also frees
+     descriptors and shows the data direction clearly.
+
+Q21. What happens if the pipe is empty / full?
+A21. read() blocks when it is empty (while a writer exists) and write()
+     blocks when it is full (about 64 KB in Linux).
+
+Q22. What does wait(NULL) do and what is a zombie?
+A22. wait makes the parent wait for a child to terminate and collects its
+     status. A child that has finished but has not been waited for stays as a
+     zombie entry in the process table.
+
+Q23. Why strlen(msg) + 1 in write()?
+A23. To send the terminating '\0' too, so the receiver can print the buffer as
+     a string.
+
+Q24. How are integers, arrays and structs sent through a pipe?
+A24. As raw bytes: write(fd, &value, sizeof(value)). For arrays, the length
+     is sent first and then the elements.
+
+Q25. In task 4, why is the length sent before the array?
+A25. The child has to know how much to read and how much memory to allocate.
+
+Q26. What is the difference between a pipe and a named pipe (FIFO)?
+A26. An unnamed pipe exists only while the processes that inherited it run and
+     only related processes can use it. A FIFO has a name in the file system
+     (mkfifo), so unrelated processes can use it too.
+
+Q27. What is the difference between exit() in the child and return from main?
+A27. In task 9 the child calls exit(0) so it stops there; otherwise it would
+     continue and run the parent's remaining code.
+
+Q28. Why is the output order not fixed in tasks 4 to 9?
+A28. After fork the scheduler decides which process runs first. Only the
+     blocking read() calls impose some order.
+
+Q29. What does waitpid(pid, NULL, 0) do compared with wait()?
+A29. waitpid waits for one specific child; wait returns when any child ends.
+
+Q30. Why is long long used in the square/cube and factorial tasks?
+A30. To avoid integer overflow of a 32-bit int for larger values.
+
+Q31. Why can the data of a pipe be called a stream?
+A31. The kernel does not keep message boundaries. Two writes can be read with
+     one read, so sender and receiver must agree on sizes (length first,
+     fixed-size structs).
+
+Q32. Why does the parent in task 6 write first and then read?
+A32. The child waits for the request first. If both read first, both would
+     block and a deadlock would result.
